@@ -1,0 +1,602 @@
+import { RELEASE_POINTER_SCHEMA } from './constants.mjs';
+
+export { RELEASE_POINTER_SCHEMA };
+
+export const TRUST_TIERS = Object.freeze({
+  official: 4,
+  team: 3,
+  project: 2,
+  personal: 1,
+  local: 0,
+});
+
+export const TRUST_NAMES = Object.freeze(['local', 'personal', 'project', 'team', 'official']);
+
+export const BACKEND_FAMILIES = Object.freeze(['static', 'dynamic', 'git']);
+
+export const TRANSPORTS = Object.freeze([
+  'static-http',
+  'static-fs',
+  'rest-api',
+  'git-local',
+  'git-remote',
+]);
+
+export const SOURCE_MODES = Object.freeze(['ro', 'rw']);
+
+export const BACKEND_TRANSPORT_MAP = Object.freeze(
+  Object.assign(Object.create(null), {
+    static: Object.freeze(['static-http', 'static-fs']),
+    dynamic: Object.freeze(['rest-api']),
+    git: Object.freeze(['git-local', 'git-remote']),
+  })
+);
+
+const PACK_ID_PATTERN = '^[a-z0-9][a-z0-9._-]*$';
+const ENTRY_ID_PATTERN = '^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)+$';
+const RELATIVE_PATH_PATTERN = '^[^/\\\\\\0]+(?:/[^/\\\\\\0]+)*$';
+const SHA256_PATTERN = '^[0-9a-f]{64}$';
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+const NULLABLE_REF_SCHEMA = Object.freeze({
+  oneOf: Object.freeze([
+    Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    Object.freeze({ type: 'null' }),
+  ]),
+});
+
+export const PACK_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/pack',
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'schemaVersion',
+    'packId',
+    'title',
+    'version',
+    'trust',
+    'description',
+    'entryCount',
+    'updatedAt',
+  ],
+  properties: Object.freeze({
+    schemaVersion: Object.freeze({ type: 'integer', minimum: 1 }),
+    packId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    title: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    version: Object.freeze({ type: 'string', minLength: 1, maxLength: 64 }),
+    trust: Object.freeze({ type: 'string', enum: TRUST_NAMES }),
+    description: Object.freeze({ type: 'string', maxLength: 2048 }),
+    entryCount: Object.freeze({ type: 'integer', minimum: 0 }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    maintainers: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    }),
+    license: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+  }),
+});
+
+export const HEADER_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/header',
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'title', 'category', 'tags', 'phrases', 'updatedAt'],
+  properties: Object.freeze({
+    id: Object.freeze({ type: 'string', minLength: 3, maxLength: 256, pattern: ENTRY_ID_PATTERN }),
+    title: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    category: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    tags: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    }),
+    phrases: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    summary: Object.freeze({ type: 'string', maxLength: 1024 }),
+    status: Object.freeze({ type: 'string', enum: Object.freeze(['active', 'draft', 'deprecated']) }),
+    version: Object.freeze({ type: 'string', minLength: 1, maxLength: 64 }),
+    aliases: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    }),
+  }),
+});
+
+export const REPO_EDGE_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/repoEdge',
+  type: 'object',
+  additionalProperties: false,
+  required: ['uri', 'trust'],
+  properties: Object.freeze({
+    uri: Object.freeze({ type: 'string', minLength: 1, maxLength: 2048 }),
+    trust: Object.freeze({ type: 'string', enum: TRUST_NAMES }),
+    packId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    label: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    transport: Object.freeze({ type: 'string', enum: TRANSPORTS }),
+    pinnedRef: NULLABLE_REF_SCHEMA,
+    authRef: NULLABLE_REF_SCHEMA,
+    enabled: Object.freeze({ type: 'boolean' }),
+  }),
+});
+
+export const TOMBSTONE_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/tombstone',
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'reason', 'deletedAt'],
+  properties: Object.freeze({
+    id: Object.freeze({ type: 'string', minLength: 3, maxLength: 256, pattern: ENTRY_ID_PATTERN }),
+    reason: Object.freeze({ type: 'string', minLength: 1, maxLength: 1024 }),
+    deletedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    emitterPackId: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: PACK_ID_PATTERN,
+    }),
+    replacedBy: Object.freeze({
+      type: 'string',
+      minLength: 3,
+      maxLength: 256,
+      pattern: ENTRY_ID_PATTERN,
+    }),
+    targetTrust: Object.freeze({ type: 'string', enum: TRUST_NAMES }),
+  }),
+});
+
+export const INDEX_ENTRY_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/indexEntry',
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'path', 'title', 'category', 'tags', 'phrases', 'updatedAt'],
+  properties: Object.freeze({
+    id: Object.freeze({ type: 'string', minLength: 3, maxLength: 256, pattern: ENTRY_ID_PATTERN }),
+    path: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 1024,
+      pattern: RELATIVE_PATH_PATTERN,
+      format: 'relative-path',
+    }),
+    title: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    category: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    tags: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    }),
+    phrases: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    sha256: Object.freeze({ type: 'string', pattern: SHA256_PATTERN }),
+    summary: Object.freeze({ type: 'string', maxLength: 1024 }),
+    status: Object.freeze({ type: 'string', enum: Object.freeze(['active', 'draft', 'deprecated']) }),
+    version: Object.freeze({ type: 'string', minLength: 1, maxLength: 64 }),
+    aliases: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    }),
+  }),
+});
+
+export const INDEX_CATEGORY_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/indexCategory',
+  type: 'object',
+  additionalProperties: false,
+  required: ['category', 'count', 'ids'],
+  properties: Object.freeze({
+    category: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    count: Object.freeze({ type: 'integer', minimum: 0 }),
+    ids: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 3, maxLength: 256, pattern: ENTRY_ID_PATTERN }),
+    }),
+  }),
+});
+
+export const INDEX_TAG_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/indexTag',
+  type: 'object',
+  additionalProperties: false,
+  required: ['tag', 'count', 'ids'],
+  properties: Object.freeze({
+    tag: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    count: Object.freeze({ type: 'integer', minimum: 0 }),
+    ids: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 3, maxLength: 256, pattern: ENTRY_ID_PATTERN }),
+    }),
+  }),
+});
+
+export const INDEX_PHRASE_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/indexPhrase',
+  type: 'object',
+  additionalProperties: false,
+  required: ['phrase', 'ids'],
+  properties: Object.freeze({
+    phrase: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    count: Object.freeze({ type: 'integer', minimum: 0 }),
+    ids: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 3, maxLength: 256, pattern: ENTRY_ID_PATTERN }),
+    }),
+  }),
+});
+
+export const SOURCE_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/source',
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'backend', 'transport', 'uri', 'trust', 'mode', 'enabled'],
+  properties: Object.freeze({
+    id: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    backend: Object.freeze({ type: 'string', enum: BACKEND_FAMILIES }),
+    transport: Object.freeze({ type: 'string', enum: TRANSPORTS }),
+    uri: Object.freeze({ type: 'string', minLength: 1, maxLength: 2048 }),
+    trust: Object.freeze({ type: 'string', enum: TRUST_NAMES }),
+    mode: Object.freeze({ type: 'string', enum: SOURCE_MODES }),
+    enabled: Object.freeze({ type: 'boolean' }),
+    pinnedRef: NULLABLE_REF_SCHEMA,
+    authRef: NULLABLE_REF_SCHEMA,
+    tags: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    }),
+    packId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    label: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    originAllowlist: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 2048 }),
+    }),
+    timeoutMs: Object.freeze({ type: 'integer', minimum: 100, maximum: 300_000 }),
+  }),
+});
+
+export const CATALOG_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/catalog',
+  type: 'object',
+  additionalProperties: false,
+  required: ['schemaVersion', 'catalogId', 'title', 'updatedAt'],
+  properties: Object.freeze({
+    schemaVersion: Object.freeze({ type: 'integer', minimum: 1 }),
+    catalogId: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: PACK_ID_PATTERN,
+    }),
+    id: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    title: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    description: Object.freeze({ type: 'string', maxLength: 2048 }),
+    trust: Object.freeze({ type: 'string', enum: TRUST_NAMES }),
+    repos: Object.freeze({
+      type: 'array',
+      items: REPO_EDGE_SCHEMA,
+    }),
+    sources: Object.freeze({
+      type: 'array',
+      items: Object.freeze({
+        oneOf: Object.freeze([
+          Object.freeze({ type: 'string', minLength: 1, maxLength: 2048 }),
+          SOURCE_SCHEMA,
+        ]),
+      }),
+    }),
+  }),
+});
+
+export const ENDPOINT_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/endpoint',
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'url', 'battery', 'profile', 'enabled'],
+  properties: Object.freeze({
+    id: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    url: Object.freeze({ type: 'string', minLength: 1, maxLength: 2048 }),
+    battery: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    profile: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    enabled: Object.freeze({ type: 'boolean' }),
+    authRef: NULLABLE_REF_SCHEMA,
+    timeoutMs: Object.freeze({ type: 'integer', minimum: 100, maximum: 300_000 }),
+    description: Object.freeze({ type: 'string', maxLength: 1024 }),
+  }),
+});
+
+export const SCHEMAS = Object.freeze({
+  pack: PACK_SCHEMA,
+  header: HEADER_SCHEMA,
+  repoEdge: REPO_EDGE_SCHEMA,
+  tombstone: TOMBSTONE_SCHEMA,
+  indexEntry: INDEX_ENTRY_SCHEMA,
+  indexCategory: INDEX_CATEGORY_SCHEMA,
+  indexTag: INDEX_TAG_SCHEMA,
+  indexPhrase: INDEX_PHRASE_SCHEMA,
+  catalog: CATALOG_SCHEMA,
+  source: SOURCE_SCHEMA,
+  endpoint: ENDPOINT_SCHEMA,
+});
+
+export class ValidationError extends Error {
+  constructor(message, { schemaName = 'unknown', errors = [] } = {}) {
+    super(message);
+    this.name = 'ValidationError';
+    this.code = 'KB_VALIDATION_ERROR';
+    this.schemaName = schemaName;
+    this.errors = errors;
+  }
+}
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isValidIsoDateTime(value) {
+  const match = ISO_DATETIME_RE.exec(value);
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > 31) return false;
+  if (hour < 0 || hour > 23) return false;
+  if (minute < 0 || minute > 59) return false;
+  if (second < 0 || second > 59) return false;
+
+  if (match[7] !== 'Z') {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = Number(match[10]);
+    if (offsetHour < 0 || offsetHour > 23 || offsetMinute < 0 || offsetMinute > 59) {
+      return false;
+    }
+  }
+
+  const checkDate = new Date(0);
+  checkDate.setUTCFullYear(year, month - 1, day);
+  checkDate.setUTCHours(hour, minute, second, 0);
+  if (
+    Number.isNaN(checkDate.getTime()) ||
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day ||
+    checkDate.getUTCHours() !== hour ||
+    checkDate.getUTCMinutes() !== minute ||
+    checkDate.getUTCSeconds() !== second
+  ) {
+    return false;
+  }
+
+  return !Number.isNaN(Date.parse(value));
+}
+
+function isSafeRelativePath(value) {
+  if (value.length === 0 || value.startsWith('/') || value.endsWith('/')) return false;
+  if (value.includes('\\') || value.includes('\0') || value.includes('//')) return false;
+  if (/^[A-Za-z]:/.test(value)) return false;
+  const segments = value.split('/');
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === '.' || seg === '..') return false;
+  }
+  return true;
+}
+
+function validateNode(schema, value, pointer, errors) {
+  if (Array.isArray(schema.oneOf)) {
+    let matches = 0;
+    for (const sub of schema.oneOf) {
+      const subErrors = [];
+      validateNode(sub, value, pointer, subErrors);
+      if (subErrors.length === 0) {
+        matches += 1;
+      }
+    }
+    if (matches !== 1) {
+      errors.push({
+        path: pointer,
+        message: `must match exactly one allowed schema (matched ${matches})`,
+      });
+    }
+    return;
+  }
+
+  if (schema.type) {
+    switch (schema.type) {
+      case 'object':
+        if (!isPlainObject(value)) {
+          errors.push({ path: pointer, message: 'must be a plain object' });
+          return;
+        }
+        break;
+      case 'array':
+        if (!Array.isArray(value)) {
+          errors.push({ path: pointer, message: 'must be an array' });
+          return;
+        }
+        break;
+      case 'string':
+        if (typeof value !== 'string') {
+          errors.push({ path: pointer, message: 'must be a string' });
+          return;
+        }
+        break;
+      case 'integer':
+        if (typeof value !== 'number' || !Number.isInteger(value)) {
+          errors.push({ path: pointer, message: 'must be an integer' });
+          return;
+        }
+        break;
+      case 'number':
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          errors.push({ path: pointer, message: 'must be a finite number' });
+          return;
+        }
+        break;
+      case 'boolean':
+        if (typeof value !== 'boolean') {
+          errors.push({ path: pointer, message: 'must be a boolean' });
+          return;
+        }
+        break;
+      case 'null':
+        if (value !== null) {
+          errors.push({ path: pointer, message: 'must be null' });
+          return;
+        }
+        break;
+      default:
+        errors.push({ path: pointer, message: `unsupported schema type: ${schema.type}` });
+        return;
+    }
+  }
+
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    errors.push({
+      path: pointer,
+      message: `must be one of: ${schema.enum.join(', ')}`,
+    });
+  }
+
+  if (typeof value === 'string') {
+    if (schema.minLength !== undefined && value.length < schema.minLength) {
+      errors.push({ path: pointer, message: `must have length >= ${schema.minLength}` });
+    }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      errors.push({ path: pointer, message: `must have length <= ${schema.maxLength}` });
+    }
+    if (schema.pattern !== undefined) {
+      const re = new RegExp(schema.pattern);
+      if (!re.test(value)) {
+        errors.push({ path: pointer, message: `must match pattern ${schema.pattern}` });
+      }
+    }
+    if (schema.format === 'date-time' && !isValidIsoDateTime(value)) {
+      errors.push({ path: pointer, message: 'must be a valid ISO-8601 date-time string' });
+    }
+    if (schema.format === 'relative-path' && !isSafeRelativePath(value)) {
+      errors.push({
+        path: pointer,
+        message: 'must be a safe relative POSIX path without leading /, \\, //, or ./.. segments',
+      });
+    }
+  }
+
+  if (typeof value === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      errors.push({ path: pointer, message: `must be >= ${schema.minimum}` });
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      errors.push({ path: pointer, message: `must be <= ${schema.maximum}` });
+    }
+  }
+
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      errors.push({ path: pointer, message: `must have at least ${schema.minItems} item(s)` });
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      errors.push({ path: pointer, message: `must have at most ${schema.maxItems} item(s)` });
+    }
+    if (schema.items) {
+      for (let i = 0; i < value.length; i += 1) {
+        validateNode(schema.items, value[i], `${pointer}[${i}]`, errors);
+      }
+    }
+  }
+
+  if (isPlainObject(value)) {
+    const props = schema.properties ?? {};
+    const required = schema.required ?? [];
+
+    for (const reqKey of required) {
+      if (!Object.prototype.hasOwnProperty.call(value, reqKey) || value[reqKey] === undefined) {
+        errors.push({ path: `${pointer}.${reqKey}`, message: 'is required' });
+      }
+    }
+
+    for (const key of Object.keys(value)) {
+      const childPath = `${pointer}.${key}`;
+      if (!Object.prototype.hasOwnProperty.call(props, key)) {
+        if (schema.additionalProperties === false) {
+          errors.push({ path: childPath, message: 'additional property is not allowed' });
+        }
+        continue;
+      }
+      if (value[key] === undefined) {
+        errors.push({ path: childPath, message: 'must not be undefined' });
+        continue;
+      }
+      validateNode(props[key], value[key], childPath, errors);
+    }
+
+    // Semantic guard for source schema: transport must belong to backend family
+    if (
+      schema.$id === 'kb://schemas/source' &&
+      typeof value.backend === 'string' &&
+      typeof value.transport === 'string' &&
+      Object.prototype.hasOwnProperty.call(BACKEND_TRANSPORT_MAP, value.backend)
+    ) {
+      const allowedTransports = BACKEND_TRANSPORT_MAP[value.backend];
+      if (!allowedTransports.includes(value.transport)) {
+        errors.push({
+          path: `${pointer}.transport`,
+          message: `transport '${value.transport}' is incompatible with backend '${value.backend}'`,
+        });
+      }
+    }
+  }
+}
+
+function resolveSchema(schemaNameOrObj) {
+  if (typeof schemaNameOrObj === 'string') {
+    if (Object.prototype.hasOwnProperty.call(SCHEMAS, schemaNameOrObj)) {
+      return { name: schemaNameOrObj, schema: SCHEMAS[schemaNameOrObj] };
+    }
+    if (schemaNameOrObj === 'releasePointer') {
+      return { name: 'releasePointer', schema: RELEASE_POINTER_SCHEMA };
+    }
+    return { name: schemaNameOrObj, schema: null };
+  }
+  if (isPlainObject(schemaNameOrObj)) {
+    return { name: schemaNameOrObj.$id ?? 'anonymous', schema: schemaNameOrObj };
+  }
+  return { name: 'unknown', schema: null };
+}
+
+export function validateSchema(schemaNameOrObj, value) {
+  const { name, schema } = resolveSchema(schemaNameOrObj);
+  if (!schema) {
+    return {
+      ok: false,
+      errors: [{ path: '$', message: `unknown schema: ${name}` }],
+    };
+  }
+  const errors = [];
+  validateNode(schema, value, '$', errors);
+  return {
+    ok: errors.length === 0,
+    errors,
+  };
+}
+
+export function assertValidSchema(schemaNameOrObj, value) {
+  const { name } = resolveSchema(schemaNameOrObj);
+  const result = validateSchema(schemaNameOrObj, value);
+  if (!result.ok) {
+    const summary = result.errors.map((e) => `${e.path} ${e.message}`).join('; ');
+    throw new ValidationError(`Schema '${name}' validation failed: ${summary}`, {
+      schemaName: name,
+      errors: result.errors,
+    });
+  }
+  return value;
+}

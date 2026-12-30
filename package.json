@@ -1,0 +1,19 @@
+{
+  "name": "knowledgebase",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Domain-agnostic local-first, zero-trust KnowledgeBase (KB) microkernel",
+  "license": "LicenseRef-Proprietary",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "kb": "./bin/kb.mjs"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check:collisions": "node scripts/check-collisions.mjs",
+    "check:zero-leak": "node scripts/check-zero-leak.mjs"
+  }
+}
