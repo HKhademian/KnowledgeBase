@@ -1,0 +1,649 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { parseLine1Header } from '../core/header.mjs';
+import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
+import { REPO_EDGE_SCHEMA, TOMBSTONE_SCHEMA } from '../core/schemas.mjs';
+import { canonicalizeRepoUri } from './discovery.mjs';
+import { canTombstone, normalizeTrust, validateEntryId, validatePackId } from './trust.mjs';
+
+const REPO_EDGE_KEY_ORDER = Object.freeze(Object.keys(REPO_EDGE_SCHEMA.properties));
+const TOMBSTONE_KEY_ORDER = Object.freeze(Object.keys(TOMBSTONE_SCHEMA.properties));
+
+const ROOT_REPOS_MANIFEST = 'repos.jsonl';
+const ROOT_TOMBSTONES_MANIFEST = 'tombstones.jsonl';
+const ROOT_PACK_MANIFEST = 'pack.jsonl';
+
+export class PackIndexError extends Error {
+  constructor(message, { code = 'KB_PACK_INDEX_ERROR', cause = undefined } = {}) {
+    super(message, cause ? { cause } : undefined);
+    this.name = 'PackIndexError';
+    this.code = code;
+  }
+}
+
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function isContainedInRoot(canonicalRoot, candidateRealPath) {
+  if (candidateRealPath === canonicalRoot) {
+    return true;
+  }
+  const prefix = canonicalRoot.endsWith(path.sep) ? canonicalRoot : `${canonicalRoot}${path.sep}`;
+  return candidateRealPath.startsWith(prefix);
+}
+
+function canonicalizeObjectKeyOrder(record, keyOrder) {
+  const ordered = {};
+  for (const key of keyOrder) {
+    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined) {
+      ordered[key] = record[key];
+    }
+  }
+  for (const key of Object.keys(record).sort(compareCodeUnits)) {
+    if (!Object.prototype.hasOwnProperty.call(ordered, key) && record[key] !== undefined) {
+      ordered[key] = record[key];
+    }
+  }
+  return ordered;
+}
+
+export function computeEntrySha256(content) {
+  if (typeof content !== 'string' && !(content instanceof Uint8Array)) {
+    throw new PackIndexError('computeEntrySha256 expects a UTF-8 string, Buffer, or Uint8Array', {
+      code: 'KB_INVALID_HASH_INPUT',
+    });
+  }
+  const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+export function detectCaseCollisions(relPaths) {
+  const fileBuckets = new Map();
+  const dirBuckets = new Map();
+
+  for (const rawPath of relPaths) {
+    const normalized = String(rawPath).split(path.sep).join('/').replace(/^\.\//, '');
+    if (!normalized) continue;
+
+    const lower = normalized.toLowerCase();
+    if (!fileBuckets.has(lower)) {
+      fileBuckets.set(lower, new Set());
+    }
+    fileBuckets.get(lower).add(normalized);
+
+    const parts = normalized.split('/');
+    let prefix = '';
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      prefix = prefix ? `${prefix}/${parts[i]}` : parts[i];
+      const lowerPrefix = prefix.toLowerCase();
+      if (!dirBuckets.has(lowerPrefix)) {
+        dirBuckets.set(lowerPrefix, new Set());
+      }
+      dirBuckets.get(lowerPrefix).add(prefix);
+    }
+  }
+
+  const collisions = [];
+  for (const [lower, variants] of fileBuckets.entries()) {
+    if (variants.size > 1) {
+      collisions.push({
+        kind: 'file',
+        normalized: lower,
+        paths: [...variants].sort(compareCodeUnits),
+      });
+    }
+  }
+  for (const [lower, variants] of dirBuckets.entries()) {
+    if (variants.size > 1) {
+      collisions.push({
+        kind: 'directory',
+        normalized: lower,
+        paths: [...variants].sort(compareCodeUnits),
+      });
+    }
+  }
+
+  collisions.sort((a, b) => compareCodeUnits(a.normalized, b.normalized));
+  return collisions;
+}
+
+function resolveContainedPackRoot(packDir, fsImpl) {
+  if (typeof packDir !== 'string' || packDir.trim().length === 0 || packDir.includes('\0')) {
+    throw new PackIndexError('packDir must be a non-empty valid directory path', {
+      code: 'KB_INVALID_PACK_DIR',
+    });
+  }
+
+  const resolvedPackDir = path.resolve(packDir);
+  let rootStat;
+  try {
+    rootStat = fsImpl.lstatSync(resolvedPackDir);
+  } catch (err) {
+    throw new PackIndexError(`Pack directory does not exist: ${packDir}`, {
+      code: 'KB_PACK_DIR_NOT_FOUND',
+      cause: err,
+    });
+  }
+
+  if (rootStat.isSymbolicLink()) {
+    throw new PackIndexError(`Symbolic link pack root is prohibited: ${packDir}`, {
+      code: 'KB_SYMLINK_REJECTED',
+    });
+  }
+  if (!rootStat.isDirectory()) {
+    throw new PackIndexError(`Pack path is not a directory: ${packDir}`, {
+      code: 'KB_INVALID_PACK_DIR',
+    });
+  }
+
+  return fsImpl.realpathSync(resolvedPackDir);
+}
+
+function assertSafeRegularFile(absPath, relLabel, canonicalRoot, fsImpl) {
+  const stat = fsImpl.lstatSync(absPath);
+  if (stat.isSymbolicLink()) {
+    throw new PackIndexError(`Symbolic link '${relLabel}' inside pack is strictly prohibited`, {
+      code: 'KB_SYMLINK_REJECTED',
+    });
+  }
+  if (!stat.isFile()) {
+    throw new PackIndexError(`Expected '${relLabel}' to be a regular file`, {
+      code: 'KB_NOT_REGULAR_FILE',
+    });
+  }
+  const real = fsImpl.realpathSync(absPath);
+  if (!isContainedInRoot(canonicalRoot, real)) {
+    throw new PackIndexError(`Path '${relLabel}' escapes pack root containment`, {
+      code: 'KB_PATH_CONTAINMENT_VIOLATION',
+    });
+  }
+}
+
+export function collectMarkdownFiles(packDir, opts = {}) {
+  const fsImpl = opts.fs ?? fs;
+  const canonicalRoot = resolveContainedPackRoot(packDir, fsImpl);
+
+  const observedPaths = [];
+  const markdownFiles = [];
+
+  function walk(currentDir, relPrefix) {
+    const rawNames = fsImpl.readdirSync(currentDir);
+    const names = rawNames.map((entry) => (typeof entry === 'string' ? entry : entry.name));
+    names.sort(compareCodeUnits);
+
+    for (const name of names) {
+      if (!name || name === '.' || name === '..') continue;
+
+      const absPath = path.join(currentDir, name);
+      const relPosix = relPrefix ? `${relPrefix}/${name}` : name;
+      const stat = fsImpl.lstatSync(absPath);
+
+      if (stat.isSymbolicLink()) {
+        throw new PackIndexError(`Symbolic link '${relPosix}' inside pack is strictly prohibited`, {
+          code: 'KB_SYMLINK_REJECTED',
+        });
+      }
+
+      if (name === '.git' || name === 'node_modules') {
+        continue;
+      }
+
+      const real = fsImpl.realpathSync(absPath);
+      if (!isContainedInRoot(canonicalRoot, real)) {
+        throw new PackIndexError(`Path '${relPosix}' escapes pack root containment`, {
+          code: 'KB_PATH_CONTAINMENT_VIOLATION',
+        });
+      }
+
+      if (stat.isDirectory() && relPrefix === '' && name === 'index') {
+        observedPaths.push('index');
+        continue;
+      }
+
+      observedPaths.push(relPosix);
+
+      if (stat.isDirectory()) {
+        walk(absPath, relPosix);
+      } else if (stat.isFile()) {
+        if (/\.md$/i.test(name)) {
+          markdownFiles.push(relPosix);
+        }
+      }
+    }
+  }
+
+  walk(canonicalRoot, '');
+
+  const collisions = detectCaseCollisions(observedPaths);
+  if (collisions.length > 0) {
+    const detail = collisions.map((c) => `${c.kind}: ${c.paths.join(' <-> ')}`).join('; ');
+    throw new PackIndexError(`Case-insensitive path collision detected in pack: ${detail}`, {
+      code: 'KB_CASE_COLLISION',
+    });
+  }
+
+  markdownFiles.sort(compareCodeUnits);
+  return markdownFiles;
+}
+
+function atomicWriteUtf8Lf(destPath, content, canonicalRoot, fsImpl) {
+  const verifiedText = assertUtf8LfNoBom(content);
+  const parentDir = path.dirname(destPath);
+
+  try {
+    const existingStat = fsImpl.lstatSync(destPath);
+    if (existingStat.isSymbolicLink()) {
+      throw new PackIndexError(`Refusing to overwrite symbolic link at '${destPath}'`, {
+        code: 'KB_SYMLINK_REJECTED',
+      });
+    }
+  } catch (err) {
+    if (err instanceof PackIndexError) {
+      throw err;
+    }
+    if (err && err.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  const realParent = fsImpl.realpathSync(parentDir);
+  if (!isContainedInRoot(canonicalRoot, realParent)) {
+    throw new PackIndexError(`Index target directory escapes pack root: ${parentDir}`, {
+      code: 'KB_PATH_CONTAINMENT_VIOLATION',
+    });
+  }
+
+  const baseName = path.basename(destPath);
+  const nonce = crypto.randomBytes(6).toString('hex');
+  const tmpPath = path.join(parentDir, `.tmp-${baseName}-${process.pid}-${nonce}`);
+
+  try {
+    fsImpl.writeFileSync(tmpPath, verifiedText, { encoding: 'utf8', flag: 'wx' });
+    fsImpl.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try {
+      fsImpl.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failure when temp file was never created
+    }
+    throw err;
+  }
+}
+
+function readAndSortAuthoredRepos(canonicalRoot, fsImpl) {
+  const reposPath = path.join(canonicalRoot, ROOT_REPOS_MANIFEST);
+  let exists = false;
+  try {
+    fsImpl.lstatSync(reposPath);
+    exists = true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      exists = false;
+    } else {
+      throw err;
+    }
+  }
+
+  if (!exists) {
+    return [];
+  }
+
+  assertSafeRegularFile(reposPath, ROOT_REPOS_MANIFEST, canonicalRoot, fsImpl);
+  const rawBuf = fsImpl.readFileSync(reposPath);
+  const parsedRows = parseJsonl(rawBuf, { schema: 'repoEdge' });
+
+  const decorated = parsedRows.map((row) => {
+    normalizeTrust(row.trust);
+    const canonicalUri = canonicalizeRepoUri(row.uri);
+    const orderedRow = canonicalizeObjectKeyOrder(row, REPO_EDGE_KEY_ORDER);
+    return {
+      canonicalUri,
+      row: orderedRow,
+      serialized: JSON.stringify(orderedRow),
+    };
+  });
+
+  decorated.sort(
+    (a, b) =>
+      compareCodeUnits(a.canonicalUri, b.canonicalUri) ||
+      compareCodeUnits(a.row.trust, b.row.trust) ||
+      compareCodeUnits(a.row.uri, b.row.uri) ||
+      compareCodeUnits(a.serialized, b.serialized)
+  );
+
+  return decorated.map((item) => item.row);
+}
+
+function readAndSortAuthoredTombstones(canonicalRoot, packId, packTrust, fsImpl) {
+  const tombstonesPath = path.join(canonicalRoot, ROOT_TOMBSTONES_MANIFEST);
+  let exists = false;
+  try {
+    fsImpl.lstatSync(tombstonesPath);
+    exists = true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      exists = false;
+    } else {
+      throw err;
+    }
+  }
+
+  if (!exists) {
+    return [];
+  }
+
+  assertSafeRegularFile(tombstonesPath, ROOT_TOMBSTONES_MANIFEST, canonicalRoot, fsImpl);
+  const rawBuf = fsImpl.readFileSync(tombstonesPath);
+  const parsedRows = parseJsonl(rawBuf, { schema: 'tombstone' });
+
+  const decorated = parsedRows.map((row) => {
+    if (row.emitterPackId !== undefined && row.emitterPackId !== packId) {
+      throw new PackIndexError(
+        `Tombstone emitterPackId '${row.emitterPackId}' does not match packId '${packId}'`,
+        { code: 'KB_TOMBSTONE_NAMESPACE_MISMATCH' }
+      );
+    }
+
+    validateEntryId(packId, row.id);
+
+    const targetTrust = row.targetTrust !== undefined ? normalizeTrust(row.targetTrust) : packTrust;
+    if (!canTombstone(packId, packTrust, row.id, targetTrust)) {
+      throw new PackIndexError(
+        `Unauthorized tombstone for '${row.id}' by pack '${packId}' (trust '${packTrust}' vs target '${targetTrust}')`,
+        { code: 'KB_TOMBSTONE_UNAUTHORIZED' }
+      );
+    }
+
+    const orderedRow = canonicalizeObjectKeyOrder(row, TOMBSTONE_KEY_ORDER);
+    return {
+      row: orderedRow,
+      serialized: JSON.stringify(orderedRow),
+    };
+  });
+
+  decorated.sort(
+    (a, b) =>
+      compareCodeUnits(a.row.id, b.row.id) ||
+      compareCodeUnits(a.row.deletedAt, b.row.deletedAt) ||
+      compareCodeUnits(a.row.reason, b.row.reason) ||
+      compareCodeUnits(a.serialized, b.serialized)
+  );
+
+  return decorated.map((item) => item.row);
+}
+
+export function buildPackIndexes(packDir, opts = {}) {
+  const fsImpl = opts.fs ?? fs;
+  const canonicalRoot = resolveContainedPackRoot(packDir, fsImpl);
+
+  const packManifestPath = path.join(canonicalRoot, ROOT_PACK_MANIFEST);
+  try {
+    fsImpl.lstatSync(packManifestPath);
+  } catch (err) {
+    throw new PackIndexError(`Missing required ${ROOT_PACK_MANIFEST} in ${packDir}`, {
+      code: 'KB_PACK_MANIFEST_MISSING',
+      cause: err,
+    });
+  }
+  assertSafeRegularFile(packManifestPath, ROOT_PACK_MANIFEST, canonicalRoot, fsImpl);
+
+  const packBuf = fsImpl.readFileSync(packManifestPath);
+  const packRows = parseJsonl(packBuf, { schema: 'pack' });
+  if (packRows.length !== 1) {
+    throw new PackIndexError(
+      `${ROOT_PACK_MANIFEST} must contain exactly 1 manifest record (got ${packRows.length})`,
+      { code: 'KB_PACK_MANIFEST_INVALID' }
+    );
+  }
+
+  const packManifest = packRows[0];
+  const packId = validatePackId(packManifest.packId);
+  const packTrust = normalizeTrust(packManifest.trust);
+
+  const markdownPaths = collectMarkdownFiles(canonicalRoot, { ...opts, fs: fsImpl });
+
+  const seenEntryIds = new Map();
+  const entries = [];
+  const categoryBuckets = new Map();
+  const tagBuckets = new Map();
+  const phraseBuckets = new Map();
+
+  for (const relPath of markdownPaths) {
+    const absFilePath = path.join(canonicalRoot, ...relPath.split('/'));
+    assertSafeRegularFile(absFilePath, relPath, canonicalRoot, fsImpl);
+
+    const fileBuf = fsImpl.readFileSync(absFilePath);
+    const { header } = parseLine1Header(fileBuf, { packId });
+    validateEntryId(packId, header.id);
+
+    if (seenEntryIds.has(header.id)) {
+      throw new PackIndexError(
+        `Duplicate entry id '${header.id}' across '${seenEntryIds.get(header.id)}' and '${relPath}'`,
+        { code: 'KB_DUPLICATE_ENTRY_ID' }
+      );
+    }
+    seenEntryIds.set(header.id, relPath);
+
+    const sortedTags = [...new Set(header.tags)].sort(compareCodeUnits);
+    const sortedPhrases = [...new Set(header.phrases)].sort(compareCodeUnits);
+
+    const indexEntry = {
+      id: header.id,
+      path: relPath,
+      title: header.title,
+      category: header.category,
+      tags: sortedTags,
+      phrases: sortedPhrases,
+      updatedAt: header.updatedAt,
+    };
+
+    if (opts.includeSha256 !== false) {
+      indexEntry.sha256 = computeEntrySha256(fileBuf);
+    }
+    if (header.summary !== undefined) {
+      indexEntry.summary = header.summary;
+    }
+    if (header.status !== undefined) {
+      indexEntry.status = header.status;
+    }
+    if (header.version !== undefined) {
+      indexEntry.version = header.version;
+    }
+    if (header.aliases !== undefined) {
+      indexEntry.aliases = [...new Set(header.aliases)].sort(compareCodeUnits);
+    }
+
+    entries.push(indexEntry);
+
+    if (!categoryBuckets.has(header.category)) {
+      categoryBuckets.set(header.category, new Set());
+    }
+    categoryBuckets.get(header.category).add(header.id);
+
+    for (const tag of sortedTags) {
+      if (!tagBuckets.has(tag)) {
+        tagBuckets.set(tag, new Set());
+      }
+      tagBuckets.get(tag).add(header.id);
+    }
+
+    for (const rawPhrase of header.phrases) {
+      const normalizedPhrase = rawPhrase.trim().toLowerCase();
+      if (normalizedPhrase.length === 0) {
+        throw new PackIndexError(`Empty whitespace phrase in '${relPath}' is prohibited`, {
+          code: 'KB_EMPTY_PHRASE',
+        });
+      }
+      if (!phraseBuckets.has(normalizedPhrase)) {
+        phraseBuckets.set(normalizedPhrase, new Set());
+      }
+      phraseBuckets.get(normalizedPhrase).add(header.id);
+    }
+  }
+
+  if (opts.strictEntryCount === true && entries.length !== packManifest.entryCount) {
+    throw new PackIndexError(
+      `pack.jsonl entryCount (${packManifest.entryCount}) does not match indexed Markdown files (${entries.length})`,
+      { code: 'KB_ENTRY_COUNT_MISMATCH' }
+    );
+  }
+
+  entries.sort((a, b) => compareCodeUnits(a.id, b.id));
+
+  const categories = [...categoryBuckets.keys()]
+    .sort(compareCodeUnits)
+    .map((category) => {
+      const ids = [...categoryBuckets.get(category)].sort(compareCodeUnits);
+      return {
+        category,
+        count: ids.length,
+        ids,
+      };
+    });
+
+  const tags = [...tagBuckets.keys()]
+    .sort(compareCodeUnits)
+    .map((tag) => {
+      const ids = [...tagBuckets.get(tag)].sort(compareCodeUnits);
+      return {
+        tag,
+        count: ids.length,
+        ids,
+      };
+    });
+
+  const phrases = [...phraseBuckets.keys()]
+    .sort(compareCodeUnits)
+    .map((phrase) => {
+      const ids = [...phraseBuckets.get(phrase)].sort(compareCodeUnits);
+      const row = {
+        phrase,
+        count: ids.length,
+        ids,
+      };
+      if (opts.includePhraseCount === false) {
+        delete row.count;
+      }
+      return row;
+    });
+
+  const repos = readAndSortAuthoredRepos(canonicalRoot, fsImpl);
+  const tombstones = readAndSortAuthoredTombstones(canonicalRoot, packId, packTrust, fsImpl);
+
+  const serialized = {
+    entries: serializeJsonl(entries, { schema: 'indexEntry' }),
+    categories: serializeJsonl(categories, { schema: 'indexCategory' }),
+    tags: serializeJsonl(tags, { schema: 'indexTag' }),
+    phrases: serializeJsonl(phrases, { schema: 'indexPhrase' }),
+    repos: serializeJsonl(repos, { schema: 'repoEdge' }),
+    tombstones: serializeJsonl(tombstones, { schema: 'tombstone' }),
+  };
+
+  const indexDir = path.join(canonicalRoot, 'index');
+  const files = {
+    entries: path.join(indexDir, 'entries.jsonl'),
+    categories: path.join(indexDir, 'categories.jsonl'),
+    tags: path.join(indexDir, 'tags.jsonl'),
+    phrases: path.join(indexDir, 'phrases.jsonl'),
+    repos: path.join(indexDir, ROOT_REPOS_MANIFEST),
+    tombstones: path.join(indexDir, ROOT_TOMBSTONES_MANIFEST),
+  };
+
+  const shouldWrite = opts.write !== false && opts.dryRun !== true;
+  if (shouldWrite) {
+    try {
+      const idxStat = fsImpl.lstatSync(indexDir);
+      if (idxStat.isSymbolicLink()) {
+        throw new PackIndexError("Symbolic link 'index' directory inside pack is prohibited", {
+          code: 'KB_SYMLINK_REJECTED',
+        });
+      }
+      if (!idxStat.isDirectory()) {
+        throw new PackIndexError("Pack 'index' path must be a directory", {
+          code: 'KB_INVALID_INDEX_DIR',
+        });
+      }
+    } catch (err) {
+      if (err instanceof PackIndexError) {
+        throw err;
+      }
+      if (err && err.code === 'ENOENT') {
+        fsImpl.mkdirSync(indexDir, { recursive: true });
+      } else {
+        throw err;
+      }
+    }
+
+    const realIndexDir = fsImpl.realpathSync(indexDir);
+    if (!isContainedInRoot(canonicalRoot, realIndexDir)) {
+      throw new PackIndexError("Pack 'index' directory escapes pack root containment", {
+        code: 'KB_PATH_CONTAINMENT_VIOLATION',
+      });
+    }
+
+    atomicWriteUtf8Lf(files.entries, serialized.entries, canonicalRoot, fsImpl);
+    atomicWriteUtf8Lf(files.categories, serialized.categories, canonicalRoot, fsImpl);
+    atomicWriteUtf8Lf(files.tags, serialized.tags, canonicalRoot, fsImpl);
+    atomicWriteUtf8Lf(files.phrases, serialized.phrases, canonicalRoot, fsImpl);
+    atomicWriteUtf8Lf(files.repos, serialized.repos, canonicalRoot, fsImpl);
+    atomicWriteUtf8Lf(files.tombstones, serialized.tombstones, canonicalRoot, fsImpl);
+  }
+
+  return {
+    pack: packManifest,
+    indexDir,
+    files,
+    entries,
+    categories,
+    tags,
+    phrases,
+    repos,
+    tombstones,
+    serialized,
+  };
+}
+
+export function verifyPackIndexes(packDir, opts = {}) {
+  const fsImpl = opts.fs ?? fs;
+  const expected = buildPackIndexes(packDir, { ...opts, write: false });
+  const mismatches = [];
+
+  for (const [kind, filePath] of Object.entries(expected.files)) {
+    let actualStat;
+    try {
+      actualStat = fsImpl.lstatSync(filePath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        mismatches.push({ kind, filePath, reason: 'missing' });
+        continue;
+      }
+      throw err;
+    }
+
+    if (actualStat.isSymbolicLink()) {
+      mismatches.push({ kind, filePath, reason: 'symlink_rejected' });
+      continue;
+    }
+
+    const actualBuf = fsImpl.readFileSync(filePath);
+    const expectedBuf = Buffer.from(expected.serialized[kind], 'utf8');
+    if (!actualBuf.equals(expectedBuf)) {
+      mismatches.push({
+        kind,
+        filePath,
+        reason: 'content_mismatch',
+        expectedSha256: computeEntrySha256(expectedBuf),
+        actualSha256: computeEntrySha256(actualBuf),
+      });
+    }
+  }
+
+  return {
+    ok: mismatches.length === 0,
+    mismatches,
+    expected,
+  };
+}
