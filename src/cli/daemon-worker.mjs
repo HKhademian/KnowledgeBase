@@ -1,0 +1,66 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveKbHome } from '../core/constants.mjs';
+import { startDaemonServer } from '../daemon/server.mjs';
+
+/**
+ * Background kb-daemon entry point. Binds the hardened zero-TCP IPC endpoint, keeps lean indexes
+ * and the RAM-only secret vault resident, auto-exits after the idle timeout, and never writes
+ * anything to stdout.
+ */
+export async function runDaemonWorker({ kbHome, tmpRoot, env = process.env, log = null }) {
+  const emit = typeof log === 'function' ? log : (entry) => process.stderr.write(`${JSON.stringify(entry)}\n`);
+  const server = await startDaemonServer({ kbHome, tmpRoot, env });
+  emit({ event: 'daemon.started', pid: process.pid, transport: server.paths.transport });
+
+  let shuttingDown = false;
+  const shutdown = async (reason) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    emit({ event: 'daemon.stopping', reason });
+    try {
+      await server.stop();
+    } finally {
+      emit({ event: 'daemon.stopped', reason });
+    }
+  };
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  process.once('SIGINT', () => void shutdown('SIGINT'));
+  server.on('idle-exit', () => emit({ event: 'daemon.idle-exit' }));
+
+  await server.waitForExit();
+}
+
+function parseWorkerArgv(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--home' && argv[i + 1] !== undefined) {
+      out.home = argv[i + 1];
+      i += 1;
+    } else if (token === '--tmp-root' && argv[i + 1] !== undefined) {
+      out.tmpRoot = argv[i + 1];
+      i += 1;
+    } else {
+      throw new Error(`Unknown daemon worker argument: ${token}`);
+    }
+  }
+  return out;
+}
+
+const isMain = (() => {
+  try {
+    return process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  const args = parseWorkerArgv(process.argv.slice(2));
+  const kbHome = resolveKbHome({ home: args.home, env: process.env });
+  runDaemonWorker({ kbHome, tmpRoot: args.tmpRoot }).catch((err) => {
+    process.stderr.write(`${JSON.stringify({ event: 'daemon.error', code: err?.code ?? 'KB_DAEMON_ERROR', message: String(err?.message ?? err) })}\n`);
+    process.exit(1);
+  });
+}
