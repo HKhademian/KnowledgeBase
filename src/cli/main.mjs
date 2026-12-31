@@ -17,6 +17,7 @@ import { materializeInstructionFiles } from '../bootstrap/templates.mjs';
 import {
   readBindings,
   readDaemonConfig,
+  readDaemonMetadata,
   readSources,
   removeBinding,
   resolveInstanceSelection,
@@ -851,6 +852,7 @@ async function cmdDoctor(ctx, argv) {
     home: ctx.kbHome,
     env: ctx.env,
     tmpRoot: ctx.tmpRoot,
+    cwd: process.cwd(),
     repoRoot: dir,
     instructionDir: dir,
     pinnedPubKeys: PINNED_RELEASE_PUBKEYS,
@@ -1111,15 +1113,9 @@ async function forceStopInstance(ctx, instance, beforeStatus) {
     if (err && err.code !== 'ENOENT') throw err;
   }
 
-  try {
-    const metaRaw = fs.readFileSync(path.resolve(paths.metadataFile), 'utf8').trim();
-    if (metaRaw.length > 0) {
-      const row = JSON.parse(metaRaw.split('\n')[0]);
-      if (row && row.instance === instance) metadataRow = row;
-    }
-  } catch {
-    metadataRow = null;
-  }
+  // Harden daemon.json before force-stop acts: lstat/symlink/mode/UID and instance equality
+  // are enforced by readDaemonMetadata, so a spoofed or symlinked metadata file fails closed.
+  metadataRow = readDaemonMetadata(opts);
 
   if (pid !== null && pid > 0 && pid !== process.pid) {
     try {
@@ -1171,16 +1167,13 @@ async function forceStopInstance(ctx, instance, beforeStatus) {
 
   let metadataOwned = false;
   try {
-    const metaPath = path.resolve(paths.metadataFile);
-    const st = fs.lstatSync(metaPath);
-    if (!st.isSymbolicLink() && st.isFile()) {
-      const row = JSON.parse(fs.readFileSync(metaPath, 'utf8').trim().split('\n')[0]);
-      metadataOwned =
-        row &&
-        row.instance === instance &&
-        row.pid === (pid ?? beforeStatus?.pid ?? -1);
-      if (metadataOwned) unlinkIfOwned(metaPath, { ownershipProof: true });
-    }
+    const currentMetadata = readDaemonMetadata(opts);
+    metadataOwned =
+      currentMetadata !== null &&
+      metadataRow !== null &&
+      currentMetadata.instance === instance &&
+      currentMetadata.pid === (pid ?? beforeStatus?.pid ?? -1);
+    if (metadataOwned) unlinkIfOwned(paths.metadataFile, { ownershipProof: true });
   } catch {
     metadataOwned = false;
   }
@@ -1364,6 +1357,8 @@ async function cmdDaemon(ctx, argv) {
       ctx.instance,
       ...(idleTimeout !== undefined ? ['--idle-timeout', idleTimeout] : []),
       ...(ctx.tmpRoot ? ['--tmp-root', ctx.tmpRoot] : []),
+      '--cwd',
+      process.cwd(),
     ];
     const child = spawn(process.execPath, childArgs, {
       detached: true,

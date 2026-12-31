@@ -43,7 +43,7 @@ export async function runDaemonWorker({ kbHome, tmpRoot, env = process.env, inst
   await server.waitForExit();
 }
 
-function parseWorkerArgv(argv) {
+export function parseWorkerArgv(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -58,6 +58,18 @@ function parseWorkerArgv(argv) {
       i += 1;
     } else if (token === '--idle-timeout' && argv[i + 1] !== undefined) {
       out.idleTimeout = argv[i + 1];
+      i += 1;
+    } else if (token === '--cwd' && argv[i + 1] !== undefined) {
+      const value = argv[i + 1];
+      if (
+        typeof value !== 'string' ||
+        value.length === 0 ||
+        value.includes('\0') ||
+        value.trim().length === 0
+      ) {
+        throw new Error('Invalid --cwd value');
+      }
+      out.cwd = value;
       i += 1;
     } else {
       throw new Error(`Unknown daemon worker argument: ${token}`);
@@ -82,6 +94,7 @@ if (isMain) {
     tmpRoot: args.tmpRoot,
     instance: args.instance,
     idleTimeout: args.idleTimeout,
+    ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
   }).catch((err) => {
     process.stderr.write(`${JSON.stringify({ event: 'daemon.error', code: err?.code ?? 'KB_DAEMON_ERROR', message: String(err?.message ?? err) })}\n`);
     process.exit(err?.code === 'E_INVALID_INSTANCE' || err?.code === 'E_ALREADY_RUNNING' ? 2 : 1);

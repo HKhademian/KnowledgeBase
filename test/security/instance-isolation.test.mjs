@@ -10,8 +10,10 @@ import {
   bindingsFilePath,
   daemonConfigFilePath,
   endpointsFilePath,
+  ensureInstanceStorage,
   readBindings,
   readDaemonConfig,
+  readDaemonMetadata,
   readEndpoints,
   readSources,
   removeBinding,
@@ -20,6 +22,7 @@ import {
   sourcesFilePath,
   upsertBinding,
   writeDaemonConfig,
+  writeDaemonMetadata,
   writeEndpoints,
   writeSources,
 } from '../../src/config/registries.mjs';
@@ -330,6 +333,85 @@ test('explicit invalid --instance / KB_INSTANCE fails with E_INVALID_INSTANCE be
       (err) => err.code === 'E_INVALID_INSTANCE'
     );
     assert.equal(fs.existsSync(missing), false);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('ensureInstanceStorage hardens an existing 0777 named instance directory to 0700', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX permission test');
+    return;
+  }
+  const sb = makeSandbox();
+  try {
+    const workDir = path.join(sb.home, 'instances', 'work');
+    fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(workDir, 0o777);
+    assert.equal(fs.lstatSync(workDir).mode & 0o777, 0o777);
+
+    ensureInstanceStorage({ home: sb.home, env: {}, instance: 'work' });
+    assert.equal(fs.lstatSync(workDir).mode & 0o777, 0o700);
+    assert.equal(fs.lstatSync(path.dirname(workDir)).mode & 0o777, 0o700);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('daemon.json enforces lstat symlink/mode/UID hardening and instance equality', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX permission test');
+    return;
+  }
+  const sb = makeSandbox();
+  try {
+    const record = {
+      schemaVersion: 1,
+      instance: 'work',
+      pid: 4242,
+      startedAt: '2026-12-31T00:00:00Z',
+      updatedAt: '2026-12-31T00:00:00Z',
+      idleTimeoutMs: 1_800_000,
+      lastActivityAt: '2026-12-31T00:00:00Z',
+      expiresAt: null,
+    };
+    writeDaemonMetadata(record, { home: sb.home, instance: 'work' });
+    const metadataPath = path.join(sb.home, 'instances', 'work', 'daemon.json');
+    assert.equal(fs.lstatSync(metadataPath).mode & 0o777, 0o600);
+    assert.equal(readDaemonMetadata({ home: sb.home, instance: 'work' }).pid, 4242);
+
+    const uid = process.getuid();
+    assert.throws(
+      () => readDaemonMetadata({ home: sb.home, instance: 'work', uid: uid + 1 }),
+      { code: 'KB_REGISTRY_UID_MISMATCH' }
+    );
+    fs.chmodSync(metadataPath, 0o644);
+    assert.throws(
+      () => readDaemonMetadata({ home: sb.home, instance: 'work' }),
+      { code: 'KB_REGISTRY_MODE_INVALID' }
+    );
+    fs.chmodSync(metadataPath, 0o600);
+
+    // Foreign instance row is rejected even when schema-valid and 0600.
+    fs.writeFileSync(
+      metadataPath,
+      `${JSON.stringify({ ...record, instance: 'other' })}\n`,
+      { encoding: 'utf8', mode: 0o600 }
+    );
+    fs.chmodSync(metadataPath, 0o600);
+    assert.throws(
+      () => readDaemonMetadata({ home: sb.home, instance: 'work' }),
+      (err) => err && err.code === 'KB_REGISTRY_SCHEMA_INVALID' && /does not match/.test(err.message)
+    );
+
+    // Symlink daemon.json is rejected.
+    const target = path.join(sb.root, 'real-daemon.json');
+    fs.renameSync(metadataPath, target);
+    fs.symlinkSync(target, metadataPath);
+    assert.throws(
+      () => readDaemonMetadata({ home: sb.home, instance: 'work' }),
+      { code: 'KB_REGISTRY_SYMLINK' }
+    );
   } finally {
     sb.cleanup();
   }

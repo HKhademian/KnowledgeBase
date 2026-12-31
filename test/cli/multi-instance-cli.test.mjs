@@ -485,6 +485,155 @@ describe('multi-instance CLI, instance bindings, daemon lifecycle, and doctor aw
     }
   });
 
+  it('detached daemon worker receives --cwd so binding idle TTL applies like foreground', async () => {
+    const home = path.join(sandbox.root, 'cwd-binding-home');
+    const ws = path.join(sandbox.root, 'cwd-binding-ws');
+    fs.mkdirSync(home, { mode: 0o700 });
+    fs.mkdirSync(ws, { mode: 0o700 });
+    const bind = await runKb([
+      '--home',
+      home,
+      '--json',
+      'instance',
+      'bind',
+      'work',
+      '--dir',
+      ws,
+      '--idle-timeout',
+      '30m',
+    ]);
+    assert.equal(bind.code, 0, bind.stderr + bind.stdout);
+    try {
+      const start = await runKb(
+        [
+          '--home',
+          home,
+          '--tmp-root',
+          sandbox.tmpRoot,
+          'daemon',
+          'start',
+          '--instance',
+          'work',
+          '--json',
+        ],
+        { cwd: ws, env: { KB_INSTANCE: '' } }
+      );
+      assert.equal(start.code, 0, start.stderr + start.stdout);
+      const started = parseJson(start.stdout);
+      assert.equal(started.started, true);
+      assert.equal(started.instance, 'work');
+      assert.equal(started.idleTimeoutMs, 1_800_000);
+
+      const status = await runKb([
+        '--home',
+        home,
+        '--tmp-root',
+        sandbox.tmpRoot,
+        'daemon',
+        'status',
+        '--instance',
+        'work',
+        '--json',
+      ]);
+      assert.equal(status.code, 0, status.stderr);
+      assert.equal(parseJson(status.stdout).idleTimeoutMs, 1_800_000);
+    } finally {
+      await runKb([
+        '--home',
+        home,
+        '--tmp-root',
+        sandbox.tmpRoot,
+        'daemon',
+        'stop',
+        '--all',
+        '--force',
+        '--json',
+      ]);
+    }
+  });
+
+  it('daemon stop --force refuses symlinked or foreign-instance daemon.json before killing PID', async () => {
+    if (process.platform === 'win32') return;
+    const home = path.join(sandbox.root, 'force-refuse-home');
+    const dir = path.join(home, 'instances', 'hung');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(home, 0o700);
+    fs.chmodSync(path.join(home, 'instances'), 0o700);
+    fs.chmodSync(dir, 0o700);
+    let child = null;
+    try {
+      child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      await sleep(80);
+      assert.ok(child.pid > 0);
+      fs.writeFileSync(path.join(dir, 'daemon.pid'), `${child.pid}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      fs.chmodSync(path.join(dir, 'daemon.pid'), 0o600);
+
+      const externalMeta = path.join(sandbox.root, 'external-daemon.json');
+      fs.writeFileSync(externalMeta, '{"schemaVersion":1}\n', { encoding: 'utf8', mode: 0o600 });
+      fs.symlinkSync(externalMeta, path.join(dir, 'daemon.json'));
+      const symlinkStop = await runKb([
+        '--home',
+        home,
+        '--tmp-root',
+        sandbox.tmpRoot,
+        'daemon',
+        'stop',
+        '--instance',
+        'hung',
+        '--force',
+        '--json',
+      ]);
+      assert.equal(symlinkStop.code, 1, symlinkStop.stdout + symlinkStop.stderr);
+      assert.equal(parseJson(symlinkStop.stdout).error.code, 'KB_REGISTRY_SYMLINK');
+      assert.equal(child.exitCode, null, 'symlinked daemon.json must not kill the PID');
+      assert.doesNotThrow(() => process.kill(child.pid, 0));
+      assert.equal(fs.existsSync(path.join(dir, 'daemon.pid')), true);
+
+      fs.unlinkSync(path.join(dir, 'daemon.json'));
+      fs.writeFileSync(
+        path.join(dir, 'daemon.json'),
+        `${JSON.stringify({
+          schemaVersion: 1,
+          instance: 'other',
+          pid: child.pid,
+          startedAt: '2026-12-31T00:00:00Z',
+          updatedAt: '2026-12-31T00:00:00Z',
+          idleTimeoutMs: 3_600_000,
+          lastActivityAt: '2026-12-31T00:00:00Z',
+          expiresAt: null,
+        })}\n`,
+        { encoding: 'utf8', mode: 0o600 }
+      );
+      fs.chmodSync(path.join(dir, 'daemon.json'), 0o600);
+      const foreignStop = await runKb([
+        '--home',
+        home,
+        '--tmp-root',
+        sandbox.tmpRoot,
+        'daemon',
+        'stop',
+        '--instance',
+        'hung',
+        '--force',
+        '--json',
+      ]);
+      assert.equal(foreignStop.code, 1, foreignStop.stdout + foreignStop.stderr);
+      assert.equal(parseJson(foreignStop.stdout).error.code, 'KB_REGISTRY_SCHEMA_INVALID');
+      assert.equal(child.exitCode, null, 'foreign-instance daemon.json must not kill the PID');
+      assert.doesNotThrow(() => process.kill(child.pid, 0));
+      assert.equal(fs.existsSync(path.join(dir, 'daemon.pid')), true);
+    } finally {
+      if (child && child.exitCode === null) child.kill('SIGKILL');
+    }
+  });
+
   it('writes per-instance MCP host configs (kb and kb-<instance>) and honors --server-name', async () => {
     const home = path.join(sandbox.root, 'bootstrap-home');
     const ws = path.join(sandbox.root, 'bootstrap-ws');
@@ -612,6 +761,41 @@ describe('multi-instance CLI, instance bindings, daemon lifecycle, and doctor aw
     });
     assert.equal(doc08Info.status, 'pass');
     assert.match(doc08Info.detail, /INFO/);
+
+    // Higher-precedence env TTL matching the running daemon suppresses spurious INFO
+    const doc08EnvMatch = await checkDoc08DaemonIpc({
+      home,
+      env: { KB_DAEMON_IDLE_TIMEOUT: '60m' },
+      tmpRoot: sandbox.tmpRoot,
+      instance: 'work',
+    });
+    assert.equal(doc08EnvMatch.status, 'pass');
+    assert.doesNotMatch(doc08EnvMatch.detail, /INFO/);
+
+    // DOC-08 --all verifies named instance directory mode 0700
+    if (process.platform !== 'win32') {
+      const looseDir = path.join(home, 'instances', 'loose');
+      fs.mkdirSync(looseDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(looseDir, 0o755);
+      const doc08AllLoose = await checkDoc08DaemonIpc({
+        home,
+        env: {},
+        tmpRoot: sandbox.tmpRoot,
+        all: true,
+      });
+      assert.equal(doc08AllLoose.status, 'fail');
+      assert.match(doc08AllLoose.detail, /loose/);
+      assert.match(doc08AllLoose.detail, /0700/);
+      fs.chmodSync(looseDir, 0o700);
+      const doc08AllFixed = await checkDoc08DaemonIpc({
+        home,
+        env: {},
+        tmpRoot: sandbox.tmpRoot,
+        all: true,
+      });
+      assert.equal(doc08AllFixed.status, 'pass');
+      fs.rmSync(looseDir, { recursive: true, force: true });
+    }
 
     // Explicit 0/never disabled idle timeout emits DOC-08 WARN
     writeDaemonConfig(

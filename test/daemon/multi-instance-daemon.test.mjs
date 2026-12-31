@@ -18,6 +18,7 @@ import {
   writeSources,
 } from '../../src/config/registries.mjs';
 import { createDaemonClient } from '../../src/daemon/client.mjs';
+import { parseWorkerArgv } from '../../src/cli/daemon-worker.mjs';
 import {
   DAEMON_NODE_MEMORY_FLAG,
   createDaemonServer,
@@ -447,6 +448,66 @@ test('pruneStaleDaemons lstat-validates sockets, removes dead instance artifacts
     assert.equal(status.state, 'running');
   } finally {
     await live.stop();
+    sb.cleanup();
+  }
+});
+
+test('worker argv parses --cwd and rejects invalid values without leaking paths', () => {
+  assert.deepEqual(
+    parseWorkerArgv(['--home', '/tmp/kb-home', '--instance', 'work', '--cwd', '/tmp/project']),
+    { home: '/tmp/kb-home', instance: 'work', cwd: '/tmp/project' }
+  );
+  assert.throws(
+    () => parseWorkerArgv(['--cwd', '']),
+    (err) => /Invalid --cwd value/.test(err.message)
+  );
+  assert.throws(
+    () => parseWorkerArgv(['--cwd', '   ']),
+    (err) => /Invalid --cwd value/.test(err.message)
+  );
+  assert.throws(
+    () => parseWorkerArgv(['--cwd', '/secret/path\0evil']),
+    (err) => /Invalid --cwd value/.test(err.message) && !err.message.includes('/secret/path')
+  );
+  assert.throws(
+    () => parseWorkerArgv(['--cwd']),
+    (err) => /Unknown daemon worker argument: --cwd/.test(err.message)
+  );
+});
+
+test('daemon start fails closed when daemon.json is a symlink and cleans up runtime files', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX symlink test');
+    return;
+  }
+  const sb = makeSandbox();
+  try {
+    const paths = daemonPaths({ home: sb.kbHome, tmpRoot: sb.tmpRoot, instance: 'work' });
+    const target = path.join(sb.root, 'spoofed-daemon.json');
+    fs.writeFileSync(target, '', { encoding: 'utf8', mode: 0o600 });
+    fs.mkdirSync(path.dirname(paths.instanceDir), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(paths.instanceDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(paths.instanceDir, 0o700);
+    fs.symlinkSync(target, paths.metadataFile);
+
+    const server = createDaemonServer({
+      kbHome: sb.kbHome,
+      tmpRoot: sb.tmpRoot,
+      instance: 'work',
+    });
+    await assert.rejects(
+      () => server.start(),
+      (err) =>
+        err &&
+        err.code === 'KB_DAEMON_METADATA_WRITE_FAILED' &&
+        /daemon\.json/.test(err.message)
+    );
+    assert.equal(server.isRunning(), false);
+    assert.equal(fs.existsSync(paths.socketPath), false);
+    assert.equal(fs.existsSync(paths.tokenFile), false);
+    assert.equal(fs.existsSync(paths.pidFile), false);
+    assert.equal(fs.lstatSync(paths.metadataFile).isSymbolicLink(), true);
+  } finally {
     sb.cleanup();
   }
 });

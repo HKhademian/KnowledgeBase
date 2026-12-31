@@ -256,7 +256,7 @@ export function resolveIdleTimeoutPrecedence(sources = {}) {
     if (entry.value === undefined || entry.value === null) continue;
     if (entry.source === 'env' && entry.value === '') continue;
     const parsed = parseIdleTimeout(entry.value, {
-      allowUnset: entry.source === 'env' ? false : false,
+      allowUnset: false,
       allowDisabled: true,
     });
     return Object.freeze({
@@ -370,9 +370,17 @@ export function resolveDaemonSocketDir(uid, tmpRoot) {
 export function detectLegacySocketPath(opts = {}) {
   const platform = opts.platform ?? process.platform;
   if (platform === 'win32') {
+    // Match the exact v1.0 win32 Named Pipe derivation: non-lowercased resolveKbHome(opts)
+    // and raw username hashed together as `${kbHome}:${rawUser}`.
+    const kbHome = resolveKbHome(opts);
     const rawUser = safeCurrentUsername(opts);
     const sanitizedUser = rawUser.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 32) || 'user';
-    return `\\\\.\\pipe\\kb-daemon-${sanitizedUser}`;
+    const hash12 = crypto
+      .createHash('sha256')
+      .update(`${kbHome}:${rawUser}`, 'utf8')
+      .digest('hex')
+      .slice(0, 12);
+    return `\\\\.\\pipe\\kb-daemon-${sanitizedUser}-${hash12}`;
   }
   const uid =
     opts.uid !== undefined

@@ -197,6 +197,24 @@ test('canonical kbHome and deterministic hash12 separate home directories and no
 
     const legacy = detectLegacySocketPath({ home: homeA, tmpRoot: root, uid: 501 });
     assert.equal(legacy, path.join(root, `kb-501`, LEGACY_SOCKET_FILENAME));
+
+    // v1.0 win32 legacy pipe: non-lowercased resolveKbHome(opts) + raw username.
+    const legacyWin = detectLegacySocketPath({
+      platform: 'win32',
+      home: 'C:\\KB-Home\\',
+      username: 'Dev User!',
+    });
+    const expectedLegacyWinHash = crypto
+      .createHash('sha256')
+      .update('C:\\KB-Home\\:Dev User!', 'utf8')
+      .digest('hex')
+      .slice(0, 12);
+    assert.equal(expectedLegacyWinHash, '6231f5f5253d');
+    assert.equal(
+      legacyWin,
+      `\\\\.\\pipe\\kb-daemon-Dev_User_-${expectedLegacyWinHash}`
+    );
+    assert.equal(legacyWin, '\\\\.\\pipe\\kb-daemon-Dev_User_-6231f5f5253d');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

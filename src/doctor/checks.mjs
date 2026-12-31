@@ -13,6 +13,7 @@ import {
   daemonPaths,
   parseIdleTimeout,
   resolveAuth,
+  resolveIdleTimeoutPrecedence,
   resolveInstanceDir,
   resolveKbHome,
   validateInstanceName,
@@ -1210,6 +1211,51 @@ export async function checkDoc08DaemonIpc(opts = {}) {
   }
   const kbHome = homeCheck.resolved;
 
+  if (paths.instance !== 'default') {
+    const resolvedInstanceDir = path.resolve(paths.instanceDir);
+    try {
+      const instStat = fs.lstatSync(resolvedInstanceDir);
+      if (instStat.isSymbolicLink() || !instStat.isDirectory()) {
+        return makeCheckResult(
+          id,
+          name,
+          'fail',
+          `Instance directory (${paths.instance}) is a symlink or not a directory`,
+          `Remove ${resolvedInstanceDir} and let kb-daemon recreate it with mode 0700`
+        );
+      }
+      if (platform !== 'win32' && expectedUid !== null && instStat.uid !== expectedUid) {
+        return makeCheckResult(
+          id,
+          name,
+          'fail',
+          `Instance directory (${paths.instance}) UID (${instStat.uid}) does not match current user UID (${expectedUid})`,
+          'Remove the foreign-owned instance directory before starting kb-daemon'
+        );
+      }
+      const instPerms = instStat.mode & 0o777;
+      if (platform !== 'win32' && instPerms !== 0o700) {
+        return makeCheckResult(
+          id,
+          name,
+          'fail',
+          `Instance directory (${paths.instance}) mode ${instPerms.toString(8).padStart(4, '0')} must be 0700`,
+          `Run chmod 0700 on ${resolvedInstanceDir}`
+        );
+      }
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        return makeCheckResult(
+          id,
+          name,
+          'fail',
+          `Unable to inspect instance directory (${paths.instance}): ${err.message}`,
+          'Verify permissions on the instance directory'
+        );
+      }
+    }
+  }
+
   let socketPresent = false;
   let pidPresent = false;
 
@@ -1442,14 +1488,34 @@ export async function checkDoc08DaemonIpc(opts = {}) {
     const instance = paths.instance;
     const registryOpts = { ...opts, home: kbHome, instance };
     const config = readDaemonConfig(registryOpts);
-    let configuredIdleTimeoutMs = DAEMON_IDLE_TIMEOUT_MS;
+    let configIdleTimeout;
     if (config && typeof config.idleTimeout === 'string') {
-      const parsed = parseIdleTimeout(config.idleTimeout);
-      configuredIdleTimeoutMs = parsed.idleTimeoutMs;
-      if (parsed.disabled) {
-        ttlWarn = true;
-        ttlNotes.push('WARN: configured idle timeout is explicitly disabled (0/never)');
-      }
+      configIdleTimeout = config.idleTimeout;
+    }
+    const bindings = readBindings(registryOpts);
+    const matchingBindings = bindings.filter(
+      (row) => row.instance === instance && typeof row.idleTimeout === 'string'
+    );
+    let bindingIdleTimeout;
+    if (matchingBindings.length > 0) {
+      const cwdCandidate = typeof opts.cwd === 'string' ? path.resolve(opts.cwd) : null;
+      const preferred = cwdCandidate
+        ? matchingBindings.find((row) => {
+            const normalized = path.resolve(row.dir);
+            return cwdCandidate === normalized || cwdCandidate.startsWith(`${normalized}${path.sep}`);
+          })
+        : null;
+      bindingIdleTimeout = (preferred ?? matchingBindings[0]).idleTimeout;
+    }
+    const configured = resolveIdleTimeoutPrecedence({
+      env: opts.env?.KB_DAEMON_IDLE_TIMEOUT,
+      config: configIdleTimeout,
+      binding: bindingIdleTimeout,
+    });
+    const configuredIdleTimeoutMs = configured.disabled ? null : configured.idleTimeoutMs;
+    if (configured.disabled) {
+      ttlWarn = true;
+      ttlNotes.push('WARN: configured idle timeout is explicitly disabled (0/never)');
     }
     const metadata = readDaemonMetadata(registryOpts);
     if (metadata) {

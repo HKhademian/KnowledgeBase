@@ -522,6 +522,12 @@ export function readDaemonMetadata(opts = {}) {
       { code: 'KB_REGISTRY_SCHEMA_INVALID' }
     );
   }
+  if (row.instance !== info.instance) {
+    throw new RegistryError(
+      `daemon.json instance '${row.instance}' does not match '${info.instance}'`,
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
+  }
   return cloneRecord(row);
 }
 
@@ -532,6 +538,9 @@ export function writeDaemonMetadata(metadata, opts = {}) {
     schemaVersion: metadata.schemaVersion ?? 1,
     instance: metadata.instance ?? info.instance,
   };
+  // Harden the existing path before schema evaluation so symlink/mode/UID tampering always
+  // fails closed with a security error.
+  lstatHardenedUserFile(info.metadataFile, 'daemon.json', opts);
   const schemaRes = validateSchema('daemonMetadata', record);
   if (!schemaRes.ok) {
     throw new RegistryError(
@@ -544,7 +553,6 @@ export function writeDaemonMetadata(metadata, opts = {}) {
       code: 'KB_REGISTRY_SCHEMA_INVALID',
     });
   }
-  lstatHardenedUserFile(info.metadataFile, 'daemon.json', opts);
   const serialized = serializeJsonl([record], { schema: 'daemonMetadata' });
   atomicWriteFile0600(info.metadataFile, serialized);
   return cloneRecord(record);
@@ -569,6 +577,22 @@ function ensureDir0700(dirPath, opts = {}) {
       throw new RegistryError('Instance directory UID mismatch', {
         code: 'KB_REGISTRY_UID_MISMATCH',
       });
+    }
+    if (checkPosix && process.platform !== 'win32' && (stat.mode & 0o777) !== 0o700) {
+      fs.chmodSync(resolved, 0o700);
+      const after = fs.lstatSync(resolved);
+      if (
+        after.isSymbolicLink() ||
+        !after.isDirectory() ||
+        after.dev !== stat.dev ||
+        after.ino !== stat.ino ||
+        after.uid !== uid ||
+        (after.mode & 0o777) !== 0o700
+      ) {
+        throw new RegistryError('Instance directory failed 0700 hardening verification', {
+          code: 'KB_REGISTRY_INVALID_DIR',
+        });
+      }
     }
     return resolved;
   }

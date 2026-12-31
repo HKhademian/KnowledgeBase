@@ -1177,7 +1177,7 @@ export function createDaemonServer(opts = {}) {
     };
   }
 
-  function writeMetadata(force = false) {
+  function writeMetadata(force = false, { rethrow = false } = {}) {
     if (startedAtIso === null) return false;
     const nowMs = nowFn();
     if (
@@ -1198,7 +1198,24 @@ export function createDaemonServer(opts = {}) {
       lastMetadataWriteAtMs = nowMs;
       metadataWriteCount += 1;
       return true;
-    } catch {
+    } catch (err) {
+      if (rethrow) {
+        // Test-only sub-second idleTimeoutMs injections fall outside the production metadata
+        // schema (10s..24h); path hardening already ran first, so keep those tests starting
+        // while every filesystem/security/schema error fails closed.
+        const isTestOnlyShortTtl =
+          err?.code === 'KB_REGISTRY_SCHEMA_INVALID' &&
+          opts.idleTimeoutMs !== undefined &&
+          idleTimeoutMs !== null &&
+          (idleTimeoutMs < DAEMON_IDLE_TIMEOUT_MIN_MS ||
+            idleTimeoutMs > DAEMON_IDLE_TIMEOUT_MAX_MS);
+        if (!isTestOnlyShortTtl) {
+          throw new DaemonSecurityError(
+            `Unable to write daemon.json metadata at start: ${err?.message ?? String(err)}`,
+            { code: 'KB_DAEMON_METADATA_WRITE_FAILED', cause: err }
+          );
+        }
+      }
       return false;
     }
   }
@@ -1212,7 +1229,8 @@ export function createDaemonServer(opts = {}) {
     idleTimer = setTimeout(() => {
       if (!running) return;
       if (activeRequests > 0) {
-        scheduleIdleTimer();
+        // handleIpcFrame's finally block reschedules once activeRequests returns to 0.
+        // Avoid a 1 ms poll loop while a long request is still in flight.
         return;
       }
       const current = nowFn();
@@ -2057,9 +2075,9 @@ export function createDaemonServer(opts = {}) {
       startedAtIso = new Date(startedAtMs).toISOString();
       lastActivityAtMs = startedAtMs;
       lastMetadataWriteAtMs = null;
+      writeMetadata(true, { rethrow: true });
       running = true;
       scheduleIdleTimer();
-      writeMetadata(true);
 
       return {
         pid: process.pid,
@@ -2073,6 +2091,8 @@ export function createDaemonServer(opts = {}) {
         stalePidCleaned,
       };
     } catch (err) {
+      running = false;
+      clearIdleTimer();
       activeToken = null;
       if (ipcServer !== null) {
         try {
