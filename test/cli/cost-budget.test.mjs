@@ -73,5 +73,15 @@ test('PA-048: cost fixture builds 1,000 entries and the budget script passes eve
   assert.ok(report.metrics.rss10kMb <= RSS_10K_MAX_MB);
   assert.equal(typeof report.metrics.explicitReadP95, 'number');
   assert.equal(typeof report.metrics.structuredJsonPayloadBytes, 'number');
-  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'scripts', 'lib', 'cost-baseline.json')));
+  assert.equal(Array.isArray(report.deterministicMetrics), true);
+  assert.equal(report.deterministicMetrics.includes('coldP95'), false);
+  assert.equal(report.deterministicMetrics.includes('rssStartMb'), false);
+  assert.equal(report.hostJitterMetrics.includes('coldP95'), true);
+  assert.equal(typeof report.baselineDeltas.coldP95.delta, 'number');
+  const baseline = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'lib', 'cost-baseline.json'), 'utf8'));
+  for (const key of ['coldP50', 'coldP95', 'rssStartMb', 'rssAfterQueriesMb', 'rss10kMb']) {
+    assert.equal(typeof baseline.metrics[key], 'number');
+  }
+  assert.ok(baseline.metrics.rssStartMb < RSS_START_MAX_MB);
+  assert.ok(baseline.metrics.coldP95 < COLD_START_P95_MAX_MS);
 });

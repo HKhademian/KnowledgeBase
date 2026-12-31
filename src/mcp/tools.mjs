@@ -985,8 +985,17 @@ export function createCoreToolDispatcher(opts = {}) {
           high = mid - 1;
         }
       }
+      if (best === 0) {
+        throw new ToolError('maxBytes is too small to fit the read frame', {
+          code: 'KB_INVALID_TOOL_ARGS',
+        });
+      }
       chunk = codePoints.slice(0, best).join('');
       consumed = best >= codePoints.length ? startLine + 1 : { line: startLine, cp: startCp + best };
+    } else {
+      throw new ToolError('maxBytes is too small to fit the read frame', {
+        code: 'KB_INVALID_TOOL_ARGS',
+      });
     }
     const payload = readPayloadFor(entry, source, chunk);
     const hasMore =
@@ -1028,26 +1037,35 @@ export function createCoreToolDispatcher(opts = {}) {
     };
   }
 
+  function fallbackBriefRow(source) {
+    const packId = source.packId ?? source.id;
+    return {
+      packId,
+      title: source.label ?? `${packId} (unmounted)`,
+      trust: source.trust ?? 'local',
+      entryCount: 0,
+      mounted: false,
+    };
+  }
+
   async function collectBriefRows(sources) {
     const rows = [];
     for (const source of sources) {
-      if (source.transport === 'static-fs' || source.transport === 'git-local') {
-        try {
-          const driver = driverFor(source);
+      if (source.enabled === false) {
+        rows.push(fallbackBriefRow(source));
+        continue;
+      }
+      try {
+        const driver = driverFor(source);
+        if (driver && typeof driver.getManifest === 'function') {
           const manifest = await driver.getManifest();
           rows.push(briefRowForSource(source, manifest, true));
-        } catch {
-          rows.push(briefRowForSource(source, null, false));
+          continue;
         }
-      } else {
-        rows.push({
-          packId: source.packId ?? source.id,
-          title: source.label ?? source.packId ?? source.id,
-          trust: source.trust ?? 'local',
-          entryCount: 0,
-          mounted: source.enabled !== false,
-        });
+      } catch {
+        // Fall through to the safe label-only brief row.
       }
+      rows.push(fallbackBriefRow(source));
     }
     return rows;
   }
@@ -1099,6 +1117,7 @@ export function createCoreToolDispatcher(opts = {}) {
       }
       return out;
     };
+    const totalSources = visibleSources.length;
     const payload = {
       kbHome,
       sources: visibleSources,
@@ -1106,14 +1125,40 @@ export function createCoreToolDispatcher(opts = {}) {
       batteries: listBatteries(batteryOpts),
       brief,
       counts: {
-        sources: visibleSources.length,
+        sources: totalSources,
         endpoints: visibleEndpoints.length,
       },
     };
-    if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > 4096) {
+    const payloadBytes = () => Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    let truncated = false;
+    if (payloadBytes() > 4096) {
       payload.sources = visibleSources.map(compactSource);
     }
-    attachEnvelopeMeta(payload, { truncated: false, truncatedBy: null, totalMatches: visibleSources.length });
+    while (payloadBytes() > 4096 && (payload.sources.length > 0 || payload.brief.length > 0)) {
+      if (payload.sources.length > 0) payload.sources.pop();
+      if (payload.brief.length > 0) payload.brief.pop();
+      truncated = true;
+    }
+    while (payloadBytes() > 4096 && payload.endpoints.length > 0) {
+      payload.endpoints.pop();
+      truncated = true;
+    }
+    while (payloadBytes() > 4096 && payload.batteries.length > 0) {
+      payload.batteries.pop();
+      truncated = true;
+    }
+    if (payloadBytes() > 4096) {
+      delete payload.brief;
+      delete payload.endpoints;
+      delete payload.batteries;
+      delete payload.sources;
+      truncated = true;
+    }
+    attachEnvelopeMeta(payload, {
+      truncated,
+      truncatedBy: truncated ? 'maxBytes' : null,
+      totalMatches: totalSources,
+    });
     return payload;
   }
 

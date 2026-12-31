@@ -46,7 +46,13 @@ function makeHandler(kbHome) {
     const text = result.content[0].text;
     const data = JSON.parse(text);
     const mirrored = JSON.parse(result.content[result.content.length - 1].text)._meta;
-    return { result, isError: result.isError === true, data, meta: mirrored };
+    return {
+      result,
+      isError: result.isError === true,
+      data,
+      meta: mirrored,
+      payloadBytes: Buffer.byteLength(text, 'utf8'),
+    };
   }
   return { init, callTool };
 }
@@ -117,6 +123,59 @@ test('PA-045: global limit 20/50 across merged sources, facets/brief, and no dup
     const facets = await runKb(['--home', sandbox.kbHome, 'catalog', 'facets', '--pack', 'pack-a', '--json']);
     assert.equal(facets.code, 0, facets.stderr);
     assert.equal(parseJson(facets.stdout).facets.category.operations, 8);
+  } finally {
+    sandbox.cleanup();
+  }
+});
+
+test('PA-045/P1-2: kb_sources_list stays within 4,096 B with 12+ long-URI sources and reports maxBytes truncation', async () => {
+  const sandbox = makeSandbox('kb-sources-cap-');
+  try {
+    const baseDir = path.join(sandbox.root, 'sources-with-a-very-long-directory-name-for-cap-check');
+    fs.mkdirSync(baseDir, { recursive: true });
+    const rows = [];
+    for (let i = 0; i < 20; i += 1) {
+      const packId = `source-${String(i).padStart(2, '0')}`;
+      const dir = path.join(baseDir, `${packId}-${'x'.repeat(30)}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const manifest = {
+        schemaVersion: 1,
+        packId,
+        title: `Pack Title ${i}`,
+        version: '1.0.0',
+        trust: 'team',
+        entryCount: 0,
+        updatedAt: '2026-12-30T10:00:00Z',
+      };
+      fs.writeFileSync(path.join(dir, 'pack.jsonl'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
+      rows.push({
+        id: packId,
+        backend: 'static',
+        transport: 'static-fs',
+        uri: dir,
+        trust: 'team',
+        mode: 'ro',
+        enabled: true,
+        pinnedRef: null,
+        authRef: null,
+        tags: [],
+        packId,
+      });
+    }
+    fs.writeFileSync(path.join(sandbox.kbHome, 'sources.jsonl'), serializeJsonl(rows, { schema: 'source' }), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    const client = makeHandler(sandbox.kbHome);
+    await client.init();
+    const res = await client.callTool('kb_sources_list', {});
+    assert.equal(res.isError, false, JSON.stringify(res.data));
+    assert.ok(res.payloadBytes <= 4096, `kb_sources_list payload ${res.payloadBytes} B exceeds 4096 B`);
+    assert.equal(res.meta.truncated, true);
+    assert.equal(res.meta.truncatedBy, 'maxBytes');
+    assert.equal(res.meta.totalMatches, 20);
+    assert.equal(res.data.counts.sources, 20);
+    assert.ok(res.data.sources.length < 20);
   } finally {
     sandbox.cleanup();
   }

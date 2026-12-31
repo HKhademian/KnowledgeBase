@@ -337,6 +337,7 @@ describe('PA-021: All 8 Canonical REST API Routes, Mutation Wall, Tombstones & S
     const etag = entryRes.headers.get('etag');
     assert.match(etag, /^"sha256:[0-9a-f]{64}"$/);
     const rawText = await entryRes.text();
+    assert.equal(entryRes.headers.get('content-length'), String(Buffer.byteLength(rawText, 'utf8')));
     const parsedEntry = parseLine1Header(rawText, { packId: 'official-pack' });
     assert.equal(parsedEntry.header.id, 'official-pack/core-guide');
     assert.equal(parsedEntry.bodyMd, '# Official Core Guide\n\nAuthoritative content.\n');
@@ -913,6 +914,49 @@ describe('PA-021: All 8 Canonical REST API Routes, Mutation Wall, Tombstones & S
       () => idBadDriver.readEntry('team-pack/runbook', { includeBody: true }),
       { code: 'KB_ENTRY_ID_MISMATCH' }
     );
+  });
+
+  it('rejects raw entry bodies over 1 MiB with KB_ENTRY_TOO_LARGE', async () => {
+    const tmpDir = makeTempDir('kb-rest-large-');
+    const largeStorage = new KbStorage_File(tmpDir);
+    const largeServer = createRestApiServer({
+      storage: largeStorage,
+      sourceKeys: ['large-pack'],
+      authenticate: () => ({ ok: true, principalId: 'principal-large', scopes: ['*'] }),
+    });
+    const largeUrl = await listenServer(largeServer);
+    try {
+      await seedPack(largeStorage, {
+        packId: 'large-pack',
+        trust: 'team',
+        entries: [
+          {
+            entryId: 'large-pack/huge',
+            meta: {
+              id: 'large-pack/huge',
+              path: 'huge.md',
+              title: 'Huge Entry',
+              category: 'operations',
+              tags: ['huge'],
+              phrases: ['huge entry'],
+              updatedAt: '2026-12-30T10:00:00Z',
+              sha256: 'd'.repeat(64),
+              byteLength: 1_048_700,
+            },
+            bodyMd: 'A'.repeat(1_048_600),
+            tombstoned: false,
+          },
+        ],
+      });
+      const res = await fetch(`${largeUrl}/v1/packs/large-pack/entries/${encodeURIComponent('large-pack/huge')}`, {
+        headers: { Authorization: 'Bearer token-alice' },
+      });
+      assert.equal(res.status, 413);
+      assert.equal((await res.json()).code, 'KB_ENTRY_TOO_LARGE');
+    } finally {
+      await closeServer(largeServer);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('keys shardCache on stable cacheHostKey instead of client-controlled Host header', async () => {

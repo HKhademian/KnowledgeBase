@@ -184,6 +184,14 @@ test('PA-046: kb_read outline, section, line-range and maxBytes UTF-8-safe trunc
     });
     assert.equal(defaultCap.meta.truncatedBy, 'maxBytes');
     assert.ok(defaultCap.payloadBytes <= 8192);
+
+    const impossible = await callTool('kb_read', {
+      sourceId: 'read-pack',
+      entryId: 'read-pack/large',
+      maxBytes: 1,
+    });
+    assert.equal(impossible.isError, true);
+    assert.equal(impossible.data.error.code, 'KB_INVALID_TOOL_ARGS');
   } finally {
     sandbox.cleanup();
   }

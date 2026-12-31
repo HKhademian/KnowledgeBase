@@ -3,15 +3,15 @@
   "metrics": {
     "toolsListBytes": 6239,
     "entryDensityBytes": 182.9,
-    "warmP50": 1669,
-    "warmP95": 3764,
+    "warmP50": 1819,
+    "warmP95": 4263,
     "callCount": 63,
     "structuredJsonPayloadBytes": 3764,
     "explicitReadP95": 16288,
-    "coldP50": 180,
-    "coldP95": 195,
-    "rssStartMb": 70,
-    "rssAfterQueriesMb": 100,
-    "rss10kMb": 128
+    "coldP50": 51.1,
+    "coldP95": 55.8,
+    "rssStartMb": 62.5,
+    "rssAfterQueriesMb": 67.1,
+    "rss10kMb": 99.9
   }
 }
