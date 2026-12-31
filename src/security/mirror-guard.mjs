@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveKbHome } from '../core/constants.mjs';
+import { resolveInstanceDir } from '../core/constants.mjs';
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
@@ -14,8 +14,7 @@ export class MirrorGuardError extends Error {
 }
 
 export function mirrorsRootPath(opts = {}) {
-  const kbHome = resolveKbHome(opts);
-  return path.join(kbHome, 'cache', 'mirrors');
+  return resolveInstanceDir(opts).mirrorsRoot;
 }
 
 export function resolveMirrorPath(key, opts = {}) {

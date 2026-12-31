@@ -1,9 +1,16 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveKbHome } from '../core/constants.mjs';
+import {
+  DEFAULT_INSTANCE_NAME,
+  canonicalizeKbHome,
+  parseIdleTimeout,
+  resolveInstanceDir,
+  resolveInstanceName,
+  validateInstanceName,
+} from '../core/constants.mjs';
 import { parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
-import { assertValidSchema } from '../core/schemas.mjs';
+import { assertValidSchema, validateSchema } from '../core/schemas.mjs';
 
 const FORBIDDEN_SECRET_KEYS = new Set([
   'token',
@@ -51,12 +58,560 @@ export class RegistryError extends Error {
   }
 }
 
+export function instancePaths(opts = {}) {
+  return resolveInstanceDir(opts);
+}
+
 export function sourcesFilePath(opts = {}) {
-  return path.join(resolveKbHome(opts), 'sources.jsonl');
+  return resolveInstanceDir(opts).sourcesFile;
 }
 
 export function endpointsFilePath(opts = {}) {
-  return path.join(resolveKbHome(opts), 'endpoints.jsonl');
+  return resolveInstanceDir(opts).endpointsFile;
+}
+
+export function bindingsFilePath(opts = {}) {
+  return resolveInstanceDir(opts).bindingsFile;
+}
+
+export function daemonConfigFilePath(opts = {}) {
+  return resolveInstanceDir(opts).configFile;
+}
+
+export function daemonMetadataFilePath(opts = {}) {
+  return resolveInstanceDir(opts).metadataFile;
+}
+
+function checkPosixHardening(opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const uid =
+    opts.uid !== undefined
+      ? opts.uid
+      : typeof process.getuid === 'function'
+        ? process.getuid()
+        : 0;
+  return { platform, checkPosix: platform !== 'win32', uid };
+}
+
+function lstatHardenedUserFile(filePath, label, opts = {}) {
+  const resolved = path.resolve(filePath);
+  const { checkPosix, uid } = checkPosixHardening(opts);
+  let stat;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw new RegistryError(`Unable to inspect ${label}: ${err.message}`, {
+      code: 'KB_REGISTRY_IO_ERROR',
+      cause: err,
+    });
+  }
+  if (stat.isSymbolicLink()) {
+    throw new RegistryError(`${label} must not be a symbolic link`, {
+      code: 'KB_REGISTRY_SYMLINK',
+    });
+  }
+  if (!stat.isFile()) {
+    throw new RegistryError(`${label} must be a regular file`, {
+      code: 'KB_REGISTRY_NOT_FILE',
+    });
+  }
+  if (checkPosix) {
+    if (stat.uid !== uid) {
+      throw new RegistryError(`${label} UID mismatch (expected ${uid}, found ${stat.uid})`, {
+        code: 'KB_REGISTRY_UID_MISMATCH',
+      });
+    }
+    const mode = stat.mode & 0o777;
+    if (mode !== 0o600) {
+      throw new RegistryError(`${label} permissions 0${mode.toString(8)} must be 0600`, {
+        code: 'KB_REGISTRY_MODE_INVALID',
+      });
+    }
+  }
+  return { resolved, stat };
+}
+
+function canonicalizeExistingDir(rawDir, opts = {}) {
+  const { platform } = checkPosixHardening(opts);
+  if (typeof rawDir !== 'string' || rawDir.trim().length === 0 || rawDir.includes('\0')) {
+    throw new RegistryError('Directory path must be a non-empty string without null bytes', {
+      code: 'KB_REGISTRY_INVALID_DIR',
+    });
+  }
+  if (platform === 'win32') {
+    let normalized = path.win32.normalize(rawDir).toLowerCase();
+    if (/^[a-z]:\\$/.test(normalized)) return normalized;
+    normalized = normalized.replace(/\\+$/, '');
+    if (/^[a-z]:$/.test(normalized)) return `${normalized}\\`;
+    return normalized;
+  }
+  const resolved = path.resolve(rawDir);
+  let stat = null;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  if (stat !== null) {
+    if (stat.isSymbolicLink()) {
+      throw new RegistryError('Bound directory must not be a symbolic link', {
+        code: 'KB_REGISTRY_SYMLINK',
+      });
+    }
+    if (!stat.isDirectory()) {
+      throw new RegistryError('Bound directory path must be a directory', {
+        code: 'KB_REGISTRY_INVALID_DIR',
+      });
+    }
+    return fs.realpathSync(resolved);
+  }
+  return canonicalizeKbHome({ home: resolved, platform });
+}
+
+function validateBindingRecord(record, opts = {}) {
+  if (!isPlainObject(record)) {
+    throw new RegistryError('Binding entry must be a plain object', {
+      code: 'KB_REGISTRY_INVALID_RECORD',
+    });
+  }
+  assertNoSecretFields(record);
+  const schemaRes = validateSchema('instanceBinding', record);
+  if (!schemaRes.ok) {
+    throw new RegistryError(
+      `Binding validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
+  }
+  validateInstanceName(record.instance);
+  if (typeof record.idleTimeout === 'string') {
+    parseIdleTimeout(record.idleTimeout, { allowDisabled: true, allowUnset: false });
+  }
+  return cloneRecord(record);
+}
+
+export function readBindings(opts = {}) {
+  const file = bindingsFilePath(opts);
+  const hardened = lstatHardenedUserFile(file, 'bindings.jsonl', opts);
+  if (hardened === null) return [];
+  const raw = fs.readFileSync(hardened.resolved);
+  if (raw.length === 0) return [];
+  const rows = parseJsonl(raw);
+  return rows.map((row) => validateBindingRecord(row, opts));
+}
+
+export function writeBindings(rows, opts = {}) {
+  if (!Array.isArray(rows)) {
+    throw new RegistryError('writeBindings expects an array of binding objects', {
+      code: 'KB_REGISTRY_INVALID_RECORD',
+    });
+  }
+  const validated = rows.map((row) => validateBindingRecord(row, opts));
+  const seen = new Set();
+  for (const row of validated) {
+    if (seen.has(row.dir)) {
+      throw new RegistryError(`Duplicate binding directory '${row.dir}'`, {
+        code: 'KB_DUPLICATE_ID',
+      });
+    }
+    seen.add(row.dir);
+  }
+  const file = bindingsFilePath(opts);
+  lstatHardenedUserFile(file, 'bindings.jsonl', opts);
+  const serialized = serializeJsonl(validated, { schema: 'instanceBinding' });
+  atomicWriteFile0600(file, serialized);
+  return validated;
+}
+
+function canonicalBindingComparisonKey(rawDir, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  if (typeof rawDir !== 'string' || rawDir.length === 0) return rawDir;
+  if (platform === 'win32') {
+    let normalized = path.win32.normalize(rawDir).toLowerCase();
+    if (/^[a-z]:\\$/.test(normalized)) return normalized;
+    normalized = normalized.replace(/\\+$/, '');
+    if (/^[a-z]:$/.test(normalized)) return `${normalized}\\`;
+    return normalized;
+  }
+  const resolved = path.resolve(rawDir);
+  try {
+    const stat = fs.lstatSync(resolved);
+    if (!stat.isSymbolicLink() && stat.isDirectory()) return fs.realpathSync(resolved);
+    return resolved;
+  } catch {
+    return resolved;
+  }
+}
+
+export function upsertBinding(binding, opts = {}) {
+  if (!isPlainObject(binding)) {
+    throw new RegistryError('Binding must be a plain object', {
+      code: 'KB_REGISTRY_INVALID_RECORD',
+    });
+  }
+  validateInstanceName(binding.instance);
+  if (binding.idleTimeout !== undefined) {
+    parseIdleTimeout(binding.idleTimeout, { allowDisabled: true, allowUnset: false });
+  }
+  const canonicalDir = canonicalizeExistingDir(binding.dir, opts);
+  const record = validateBindingRecord(
+    {
+      dir: canonicalDir,
+      instance: binding.instance,
+      ...(binding.idleTimeout !== undefined ? { idleTimeout: binding.idleTimeout } : {}),
+      updatedAt: binding.updatedAt ?? new Date().toISOString(),
+    },
+    opts
+  );
+  const existing = readBindings(opts);
+  const matchesTarget = (row) =>
+    row.dir === canonicalDir ||
+    canonicalBindingComparisonKey(row.dir, opts) === canonicalDir;
+  const index = existing.findIndex(matchesTarget);
+  let next;
+  if (index === -1) {
+    next = [...existing, record];
+  } else {
+    // Remove all duplicate rows for this canonical dir while keeping the first row's position.
+    let inserted = false;
+    next = existing.map((row) => {
+      if (!matchesTarget(row)) return row;
+      if (!inserted) {
+        inserted = true;
+        return record;
+      }
+      return null;
+    }).filter((row) => row !== null);
+  }
+  const written = writeBindings(next, opts);
+  return { created: index === -1, binding: cloneRecord(record), bindings: written };
+}
+
+export function removeBinding(rawDir, opts = {}) {
+  let canonicalDir;
+  try {
+    canonicalDir = canonicalizeExistingDir(rawDir, opts);
+  } catch (err) {
+    // Removal by literal stored path is permitted even if the directory disappeared.
+    if (err && err.code === 'KB_REGISTRY_INVALID_DIR') throw err;
+    canonicalDir = (opts.platform ?? process.platform) === 'win32'
+      ? path.win32.normalize(String(rawDir)).toLowerCase().replace(/\\+$/, '')
+      : path.resolve(String(rawDir));
+  }
+  const existing = readBindings(opts);
+  const next = existing.filter((row) => {
+    let rowCanonical = row.dir;
+    try {
+      if ((opts.platform ?? process.platform) !== 'win32') {
+        rowCanonical = fs.realpathSync(path.resolve(row.dir));
+      }
+    } catch {
+      // Keep stored canonical form when directory no longer exists.
+    }
+    return rowCanonical !== canonicalDir && row.dir !== canonicalDir;
+  });
+  const removedRows = existing.filter((row) => !next.includes(row));
+  if (removedRows.length > 0) {
+    writeBindings(next, opts);
+  }
+  return {
+    removed: removedRows.length > 0,
+    removedCount: removedRows.length,
+    bindings: next,
+  };
+}
+
+function isPathSegmentMatch(candidate, baseDir, platform) {
+  const sep = platform === 'win32' || candidate.includes('\\') ? '\\' : path.sep;
+  if (baseDir === '/' || /^[a-z]:\\$/.test(baseDir)) return candidate.startsWith(baseDir);
+  return candidate === baseDir || candidate.startsWith(`${baseDir}${sep}`);
+}
+
+export function resolveBindingForDirectory(rawDir, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const canonicalCandidate = canonicalizeExistingDir(rawDir, opts);
+  const warnings = [];
+  let rows;
+  try {
+    rows = readBindings(opts);
+  } catch (err) {
+    throw err;
+  }
+  let best = null;
+  for (const row of rows) {
+    let boundCanonical;
+    if (platform === 'win32') {
+      boundCanonical = path.win32.normalize(row.dir).toLowerCase().replace(/\\+$/, '');
+    } else {
+      const resolved = path.resolve(row.dir);
+      let stat;
+      try {
+        stat = fs.lstatSync(resolved);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          warnings.push({
+            code: 'DOC-07',
+            severity: 'WARN',
+            message: `Bound directory does not exist and was skipped: ${row.dir}`,
+          });
+          continue;
+        }
+        throw err;
+      }
+      if (stat.isSymbolicLink()) {
+        warnings.push({
+          code: 'DOC-07',
+          severity: 'WARN',
+          message: `Bound directory is a symbolic link and was skipped: ${row.dir}`,
+        });
+        continue;
+      }
+      if (!stat.isDirectory()) {
+        warnings.push({
+          code: 'DOC-07',
+          severity: 'WARN',
+          message: `Bound path is not a directory and was skipped: ${row.dir}`,
+        });
+        continue;
+      }
+      boundCanonical = fs.realpathSync(resolved);
+    }
+    if (!isPathSegmentMatch(canonicalCandidate, boundCanonical, platform)) continue;
+    if (best === null || boundCanonical.length > best.canonicalDir.length) {
+      best = { row, canonicalDir: boundCanonical };
+    }
+  }
+  return {
+    matched: best !== null,
+    binding: best ? cloneRecord(best.row) : null,
+    instance: best ? best.row.instance : null,
+    idleTimeout: best && best.row.idleTimeout !== undefined ? best.row.idleTimeout : null,
+    canonicalDir: canonicalCandidate,
+    warnings,
+  };
+}
+
+export function resolveInstanceSelection(opts = {}) {
+  const baseOpts = { ...opts };
+  if (opts.instance !== undefined && opts.instance !== null) {
+    const instance = validateInstanceName(opts.instance);
+    const info = resolveInstanceDir({ ...baseOpts, instance });
+    return {
+      instance,
+      source: 'flag',
+      binding: null,
+      warnings: [],
+      info,
+    };
+  }
+  const env = opts.env ?? process.env;
+  if (env && env.KB_INSTANCE !== undefined && env.KB_INSTANCE !== null && env.KB_INSTANCE !== '') {
+    const instance = validateInstanceName(env.KB_INSTANCE);
+    const info = resolveInstanceDir({ ...baseOpts, instance });
+    return {
+      instance,
+      source: 'env',
+      binding: null,
+      warnings: [],
+      info,
+    };
+  }
+  if (opts.allowBinding !== false) {
+    const cwd = opts.cwd ?? process.cwd();
+    const resolved = resolveBindingForDirectory(cwd, baseOpts);
+    if (resolved.matched) {
+      const instance = validateInstanceName(resolved.binding.instance);
+      const info = resolveInstanceDir({ ...baseOpts, instance });
+      return {
+        instance,
+        source: 'binding',
+        binding: resolved.binding,
+        idleTimeout: resolved.binding.idleTimeout ?? null,
+        warnings: resolved.warnings,
+        info,
+      };
+    }
+    return {
+      instance: DEFAULT_INSTANCE_NAME,
+      source: 'default',
+      binding: null,
+      warnings: resolved.warnings,
+      info: resolveInstanceDir({ ...baseOpts, instance: DEFAULT_INSTANCE_NAME }),
+    };
+  }
+  return {
+    instance: DEFAULT_INSTANCE_NAME,
+    source: 'default',
+    binding: null,
+    warnings: [],
+    info: resolveInstanceDir({ ...baseOpts, instance: DEFAULT_INSTANCE_NAME }),
+  };
+}
+
+export function readDaemonConfig(opts = {}) {
+  const info = resolveInstanceDir(opts);
+  const hardened = lstatHardenedUserFile(info.configFile, 'daemon.config.jsonl', opts);
+  if (hardened === null) return null;
+  const raw = fs.readFileSync(hardened.resolved);
+  if (raw.length === 0) return null;
+  const rows = parseJsonl(raw);
+  if (rows.length !== 1) {
+    throw new RegistryError('daemon.config.jsonl must contain exactly 1 JSONL row', {
+      code: 'KB_REGISTRY_SCHEMA_INVALID',
+    });
+  }
+  const row = rows[0];
+  const schemaRes = validateSchema('daemonConfig', row);
+  if (!schemaRes.ok) {
+    throw new RegistryError(
+      `daemon.config.jsonl validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
+  }
+  if (row.instance !== info.instance) {
+    throw new RegistryError(
+      `daemon.config.jsonl instance '${row.instance}' does not match '${info.instance}'`,
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
+  }
+  return cloneRecord(row);
+}
+
+export function writeDaemonConfig(config, opts = {}) {
+  const info = resolveInstanceDir(opts);
+  const record = {
+    ...config,
+    schemaVersion: config.schemaVersion ?? 1,
+    instance: config.instance ?? info.instance,
+  };
+  const schemaRes = validateSchema('daemonConfig', record);
+  if (!schemaRes.ok) {
+    throw new RegistryError(
+      `daemon.config.jsonl validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
+  }
+  if (record.instance !== info.instance) {
+    throw new RegistryError('daemon.config.jsonl instance must match the target instance', {
+      code: 'KB_REGISTRY_SCHEMA_INVALID',
+    });
+  }
+  lstatHardenedUserFile(info.configFile, 'daemon.config.jsonl', opts);
+  const serialized = serializeJsonl([record], { schema: 'daemonConfig' });
+  atomicWriteFile0600(info.configFile, serialized);
+  return cloneRecord(record);
+}
+
+export function readDaemonMetadata(opts = {}) {
+  const info = resolveInstanceDir(opts);
+  const hardened = lstatHardenedUserFile(info.metadataFile, 'daemon.json', opts);
+  if (hardened === null) return null;
+  const raw = fs.readFileSync(hardened.resolved);
+  if (raw.length === 0) return null;
+  const rows = parseJsonl(raw);
+  if (rows.length !== 1) {
+    throw new RegistryError('daemon.json must contain exactly 1 JSONL row', {
+      code: 'KB_REGISTRY_SCHEMA_INVALID',
+    });
+  }
+  const row = rows[0];
+  const schemaRes = validateSchema('daemonMetadata', row);
+  if (!schemaRes.ok) {
+    throw new RegistryError(
+      `daemon.json validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
+  }
+  return cloneRecord(row);
+}
+
+export function writeDaemonMetadata(metadata, opts = {}) {
+  const info = resolveInstanceDir(opts);
+  const record = {
+    ...metadata,
+    schemaVersion: metadata.schemaVersion ?? 1,
+    instance: metadata.instance ?? info.instance,
+  };
+  const schemaRes = validateSchema('daemonMetadata', record);
+  if (!schemaRes.ok) {
+    throw new RegistryError(
+      `daemon.json validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
+  }
+  if (record.instance !== info.instance) {
+    throw new RegistryError('daemon.json instance must match the target instance', {
+      code: 'KB_REGISTRY_SCHEMA_INVALID',
+    });
+  }
+  lstatHardenedUserFile(info.metadataFile, 'daemon.json', opts);
+  const serialized = serializeJsonl([record], { schema: 'daemonMetadata' });
+  atomicWriteFile0600(info.metadataFile, serialized);
+  return cloneRecord(record);
+}
+
+function ensureDir0700(dirPath, opts = {}) {
+  const { checkPosix, uid } = checkPosixHardening(opts);
+  const resolved = path.resolve(dirPath);
+  let stat = null;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  if (stat !== null) {
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new RegistryError(`Instance directory must be a real directory: ${resolved}`, {
+        code: 'KB_REGISTRY_INVALID_DIR',
+      });
+    }
+    if (checkPosix && stat.uid !== uid) {
+      throw new RegistryError('Instance directory UID mismatch', {
+        code: 'KB_REGISTRY_UID_MISMATCH',
+      });
+    }
+    return resolved;
+  }
+  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+  const created = fs.lstatSync(resolved);
+  if (created.isSymbolicLink() || !created.isDirectory()) {
+    throw new RegistryError('Instance directory failed lstat verification', {
+      code: 'KB_REGISTRY_INVALID_DIR',
+    });
+  }
+  if (checkPosix) fs.chmodSync(resolved, 0o700);
+  return resolved;
+}
+
+function ensureEmptyInstanceFile(filePath, opts = {}) {
+  const { checkPosix } = checkPosixHardening(opts);
+  let stat = null;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  if (stat !== null) {
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new RegistryError('Instance registry file must be a regular file', {
+        code: 'KB_REGISTRY_SYMLINK',
+      });
+    }
+    return;
+  }
+  fs.writeFileSync(filePath, '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  if (checkPosix) fs.chmodSync(filePath, 0o600);
+}
+
+export function ensureInstanceStorage(opts = {}) {
+  const info = resolveInstanceDir(opts);
+  if (info.isDefault) return info;
+  ensureDir0700(info.kbHome, opts);
+  ensureDir0700(info.instancesRoot, opts);
+  ensureDir0700(info.instanceDir, opts);
+  ensureEmptyInstanceFile(info.sourcesFile, opts);
+  ensureEmptyInstanceFile(info.endpointsFile, opts);
+  return info;
 }
 
 function isPlainObject(value) {
