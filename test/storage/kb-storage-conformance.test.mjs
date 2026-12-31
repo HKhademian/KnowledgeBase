@@ -50,7 +50,6 @@ function makeValidPackManifest(overrides = {}) {
     title: 'Core Knowledge Pack',
     version: '1.0.0',
     trust: 'official',
-    description: 'Domain-agnostic microkernel conformance test pack',
     entryCount: 2,
     updatedAt: '2026-12-30T20:00:00Z',
     ...overrides,

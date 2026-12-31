@@ -331,6 +331,7 @@ describe('PA-035: bin/kb.mjs launcher & kb CLI (TC-P1-07)', () => {
     ]);
     assert.equal(remove.code, 0, remove.stderr);
     assert.equal(parseJson(remove.stdout).result.tombstoned, true);
+    assert.equal(parseJson(remove.stdout).result.tombstone.reasonCode, 'reorganized');
 
     const after = await runKb([...home, 'entry', 'search', 'welcome', '--json']);
     assert.equal(parseJson(after.stdout).entries.length, 0);

@@ -39,6 +39,8 @@ import { packageVersion, runStdioServer } from '../mcp/stdio-server.mjs';
 import { createCoreToolDispatcher } from '../mcp/tools.mjs';
 import { FileTokenStore, TokenWall } from '../mcp/token-wall.mjs';
 import { createDriverFactory, validateLocalDirectory } from '../mcp/runtime.mjs';
+import { decodeCursor } from '../pack/cursor.mjs';
+import { buildEnvelopeMeta, envelopeMetaOf, approxTokens } from '../mcp/tools.mjs';
 
 export const USAGE_EXIT = 2;
 export const ERROR_EXIT = 1;
@@ -73,7 +75,10 @@ Global options:
 
 Commands:
   catalog list [--pack <dir> | --source <id>] [--limit <n>]
-      Normalized Catalog listing: packId, title, trust, entryCount, metadata-only entries.
+  catalog brief [--pack <dir> | --source <id>] [--json]
+  catalog facets --pack <id> [--json]
+  catalog context --budget <tokens> [--source <id>] [--json]
+      Catalog listing, one-line pack briefs, facet counts, and budgeted context fill.
   source list
   source init <id> --dir <dir> [--pack-id <id>] [--title <title>]
   source add <id> --backend <b> --transport <t> --uri <uri> --trust <trust> --mode <ro|rw>
@@ -82,14 +87,18 @@ Commands:
   source remove <id> [--dry-run | --dry-run-token <token>]
   source pin <id> <ref> | source pin <id> --clear
   source toggle <id> <on|off>
-  entry search <query> [--source <id>] [--category <c>] [--tag <t>]... [--limit <n>] [--offset <n>]
-  entry read <entryId> --source <id> [--raw]
+  entry search <query> [--source <id>] [--category <c>] [--tag <t>]... [--phrase <p>]
+             [--sort-by <key>] [--updated-after <ts>] [--updated-before <ts>]
+             [--fields <f1,f2>] [--limit <n>] [--offset <n>] [--cursor <c>]
+  entry read <entryId> --source <id> [--raw] [--outline] [--section <slug>]
+             [--line-range <a:b>] [--max-bytes <n>] [--cursor <c>]
   entry save --source <id> --entry-id <id> --title <t> --category <c> (--file <path> | --body <text>)
-             [--tag <t>]... [--phrase <p>]... [--summary <s>] [--status <s>] [--path <rel>]
+             [--tag <t>]... [--phrase <p>]... [--status <s>] [--path <rel>]
              [--branch <b>] [--dry-run | --dry-run-token <token>]
-  entry remove <entryId> --source <id> [--reason <r>] [--target-trust <t>] [--branch <b>]
-             [--dry-run | --dry-run-token <token>]
+  entry remove <entryId> --source <id> [--reason <r>] [--replaced-by <id>] [--target-trust <t>]
+             [--branch <b>] [--dry-run | --dry-run-token <token>]
   sync [--source <id>]
+  stats --cost [--json]
   bootstrap [mcp] [--dir <dir>] [--host <format>] [--config <path>] [--ca <path>]
              [--instance <name>] [--server-name <id>]
   doctor [--dir <dir>] [--instance <name> | --all]
@@ -103,7 +112,7 @@ Commands:
   daemon status [--instance <name>] [--json]
   daemon stop [--instance <name> | --all] [--force]
   daemon unlock <authRef> [--stdin] | daemon lock [--ref <authRef>]
-  mcp [--instance <name>]
+  mcp [--instance <name>] [--structured-json]
       Run the local stdio MCP server (JSON-RPC on stdout, diagnostics on stderr).
 
 Remote mutations (static-http, rest-api, git-remote) are guarded by a 2-step wall: run the
@@ -358,6 +367,187 @@ function stripBody(entry) {
   return out;
 }
 
+function emitJsonWithEnvelope(ctx, payload, extraMeta = {}) {
+  const meta = envelopeMetaOf(payload) ?? extraMeta;
+  const envelope = buildEnvelopeMeta(JSON.stringify(payload), meta);
+  ctx.printJson({ ...payload, _meta: envelope });
+}
+
+function budgetRequiredError() {
+  const err = new Error('--budget is required for context fill');
+  err.code = 'KB_BUDGET_REQUIRED';
+  return err;
+}
+
+async function collectCatalogBriefRows(ctx, args) {
+  const rows = [];
+  const pushUnmounted = (packId, trust = 'local') => {
+    rows.push({
+      packId,
+      title: `${packId} (unmounted)`,
+      trust,
+      entryCount: 0,
+      mounted: false,
+    });
+  };
+  if (args.pack !== undefined) {
+    try {
+      const dir = validateLocalDirectory(args.pack, { label: '--pack directory' });
+      const driver = createStaticDriver({
+        id: 'pack',
+        backend: 'static',
+        transport: 'static-fs',
+        uri: dir.realPath,
+        trust: 'local',
+        mode: 'ro',
+        enabled: true,
+      });
+      const [head, manifest] = await Promise.all([driver.getHead(), driver.getManifest()]);
+      rows.push({
+        packId: manifest.packId,
+        title: manifest.title,
+        trust: head.trust,
+        entryCount: manifest.entryCount,
+        mounted: true,
+      });
+    } catch {
+      pushUnmounted(path.basename(String(args.pack)));
+    }
+    return rows;
+  }
+  const sources = readSources(ctx.homeOpts);
+  const selected =
+    typeof args.source === 'string' ? sources.filter((s) => s.id === args.source) : sources;
+  for (const source of selected) {
+    try {
+      const driver = ctx.factory.get(source);
+      const [head, manifest] = await Promise.all([driver.getHead(), driver.getManifest()]);
+      rows.push({
+        packId: manifest.packId,
+        title: manifest.title,
+        trust: head.trust,
+        entryCount: manifest.entryCount,
+        mounted: true,
+      });
+    } catch {
+      pushUnmounted(source.packId ?? source.id, source.trust ?? 'local');
+    }
+  }
+  return rows;
+}
+
+async function cmdCatalogBrief(ctx, argv) {
+  const args = parseSubArgs(ctx, { string: ['pack', 'source'] }, argv);
+  const rows = await collectCatalogBriefRows(ctx, args);
+  const totalMatches = rows.length;
+  let truncated = false;
+  while (rows.length > 1 && Buffer.byteLength(JSON.stringify({ packs: rows }), 'utf8') > 4096) {
+    rows.pop();
+    truncated = true;
+  }
+  const payload = { packs: rows };
+  if (ctx.json) {
+    emitJsonWithEnvelope(ctx, payload, {
+      truncated,
+      truncatedBy: truncated ? 'maxBytes' : null,
+      totalMatches,
+    });
+  } else if (!ctx.quiet) {
+    for (const row of rows) {
+      ctx.print(`${row.packId}  ${row.title}  trust=${row.trust}  entries=${row.entryCount}`);
+    }
+  }
+  return 0;
+}
+
+async function cmdCatalogFacets(ctx, argv) {
+  const args = parseSubArgs(ctx, { string: ['pack'] }, argv);
+  const packRef = requireValue(args.pack, '--pack');
+  let driver = null;
+  const sources = readSources(ctx.homeOpts);
+  const source = sources.find((s) => s.id === packRef || s.packId === packRef);
+  if (source) {
+    driver = ctx.factory.get(source);
+  } else {
+    const dir = validateLocalDirectory(packRef, { label: '--pack directory' });
+    driver = createStaticDriver({
+      id: 'pack',
+      backend: 'static',
+      transport: 'static-fs',
+      uri: dir.realPath,
+      trust: 'local',
+      mode: 'ro',
+      enabled: true,
+    });
+  }
+  const [manifest, result] = await Promise.all([
+    driver.getManifest(),
+    driver.query({ limit: null, offset: 0, sortBy: 'id', sortOrder: 'asc' }),
+  ]);
+  const countMap = (values) => {
+    const out = {};
+    for (const value of values) {
+      if (typeof value !== 'string' || value.length === 0) continue;
+      out[value] = (out[value] ?? 0) + 1;
+    }
+    return out;
+  };
+  const entries = result.entries.map((entry) => ({ ...entry, trust: entry.trust ?? entry.effectiveTrust }));
+  const payload = {
+    packId: manifest.packId,
+    facets: {
+      category: countMap(entries.map((e) => e.category)),
+      tag: countMap(entries.flatMap((e) => (Array.isArray(e.tags) ? e.tags : []))),
+      trust: countMap(entries.map((e) => e.trust)),
+      status: countMap(entries.map((e) => e.status ?? 'active')),
+    },
+  };
+  let truncated = false;
+  while (Buffer.byteLength(JSON.stringify(payload), 'utf8') > 4096) {
+    const kinds = ['tag', 'category', 'trust', 'status'];
+    let removed = false;
+    for (const kind of kinds) {
+      const keys = Object.keys(payload.facets[kind]);
+      if (keys.length > 1) {
+        const last = keys.sort().pop();
+        delete payload.facets[kind][last];
+        removed = true;
+        break;
+      }
+    }
+    if (!removed) break;
+    truncated = true;
+  }
+  if (ctx.json) {
+    emitJsonWithEnvelope(ctx, payload, { truncated, truncatedBy: truncated ? 'maxBytes' : null });
+  } else if (!ctx.quiet) {
+    ctx.print(`facets for ${payload.packId}`);
+    for (const [kind, counts] of Object.entries(payload.facets)) {
+      ctx.print(`  ${kind}: ${JSON.stringify(counts)}`);
+    }
+  }
+  return 0;
+}
+
+async function cmdCatalogContext(ctx, argv) {
+  const args = parseSubArgs(ctx, { string: ['budget', 'source'] }, argv);
+  if (args.budget === undefined) throw budgetRequiredError();
+  const budget = parseInteger(args.budget, '--budget', { min: 1, max: 200000 });
+  const toolArgs = { budget };
+  if (args.source !== undefined) toolArgs.sourceId = args.source;
+  const result = await ctx.dispatcher.dispatch('kb_context', toolArgs);
+  if (ctx.json) {
+    emitJsonWithEnvelope(ctx, result);
+  } else if (!ctx.quiet) {
+    ctx.print(`context budget=${budget} packs=${result.packs.length} items=${result.items.length}`);
+    for (const packRow of result.packs) {
+      ctx.print(`${packRow.packId}  ${packRow.title}  trust=${packRow.trust}  entries=${packRow.entryCount}`);
+    }
+    for (const item of result.items) ctx.print(`${item.id}  ${item.title}`);
+  }
+  return 0;
+}
+
 async function cmdCatalogList(ctx, argv) {
   const args = parseSubArgs(
     ctx,
@@ -440,7 +630,7 @@ async function cmdCatalogList(ctx, argv) {
   }
   const result = { kbHome: ctx.kbHome, packs, errors };
   if (ctx.json) {
-    ctx.printJson(result);
+    emitJsonWithEnvelope(ctx, result, { truncated: false, truncatedBy: null, totalMatches: packs.length });
   } else if (!ctx.quiet) {
     ctx.print(`${packs.length} pack(s)`);
     for (const pack of packs) {
@@ -461,7 +651,7 @@ async function cmdSource(ctx, argv) {
     if (args['enabled-only'] === true) toolArgs.enabledOnly = true;
     const list = await ctx.dispatcher.dispatch('kb_sources_list', toolArgs);
     if (ctx.json) {
-      ctx.printJson(list);
+      emitJsonWithEnvelope(ctx, list);
     } else if (!ctx.quiet) {
       if (list.sources.length === 0) ctx.print('No sources registered. Create one with: kb source init <id> --dir <dir>');
       for (const s of list.sources) {
@@ -561,7 +751,20 @@ async function cmdEntry(ctx, argv) {
     const args = parseSubArgs(
       ctx,
       {
-        string: ['source', 'category', 'limit', 'offset', 'min-trust', 'status'],
+        string: [
+          'source',
+          'category',
+          'limit',
+          'offset',
+          'min-trust',
+          'status',
+          'phrase',
+          'sort-by',
+          'updated-after',
+          'updated-before',
+          'fields',
+          'cursor',
+        ],
         multi: ['tag'],
         boolean: ['include-tombstoned'],
         positional: ['query'],
@@ -574,14 +777,28 @@ async function cmdEntry(ctx, argv) {
     if (args.source !== undefined) toolArgs.sourceId = args.source;
     if (args.category !== undefined) toolArgs.category = args.category;
     if (Array.isArray(args.tag)) toolArgs.tags = args.tag;
+    if (args.phrase !== undefined) toolArgs.phrase = args.phrase;
     if (args['min-trust'] !== undefined) toolArgs.minTrust = oneOf(args['min-trust'], TRUST_NAMES, '--min-trust');
     if (args.status !== undefined) toolArgs.status = args.status;
-    if (args.limit !== undefined) toolArgs.limit = parseInteger(args.limit, '--limit', { min: 0, max: 1000 });
+    if (args['sort-by'] !== undefined) toolArgs.sortBy = args['sort-by'];
+    if (args['updated-after'] !== undefined) toolArgs.updatedAfter = args['updated-after'];
+    if (args['updated-before'] !== undefined) toolArgs.updatedBefore = args['updated-before'];
+    if (args.fields !== undefined) {
+      toolArgs.fields = String(args.fields)
+        .split(',')
+        .map((field) => field.trim())
+        .filter(Boolean);
+    }
+    if (args.limit !== undefined) toolArgs.limit = parseInteger(args.limit, '--limit', { min: 1, max: 50 });
     if (args.offset !== undefined) toolArgs.offset = parseInteger(args.offset, '--offset', { min: 0, max: 100000 });
+    if (args.cursor !== undefined) {
+      decodeCursor(args.cursor);
+      toolArgs.cursor = args.cursor;
+    }
     if (args['include-tombstoned'] === true) toolArgs.includeTombstoned = true;
     const result = await ctx.dispatcher.dispatch('kb_search', toolArgs);
     if (ctx.json) {
-      ctx.printJson(result);
+      emitJsonWithEnvelope(ctx, result);
     } else if (!ctx.quiet) {
       for (const entry of result.entries) {
         ctx.print(`${entry.id}  [${entry.trust}]  ${entry.title}  (${entry.category})`);
@@ -592,20 +809,50 @@ async function cmdEntry(ctx, argv) {
     return 0;
   }
   if (sub === 'read') {
-    const args = parseSubArgs(ctx, { string: ['source'], boolean: ['raw'], positional: ['entryId'], minPositional: 1 }, rest);
+    const args = parseSubArgs(
+      ctx,
+      {
+        string: ['source', 'section', 'line-range', 'max-bytes', 'cursor'],
+        boolean: ['raw', 'outline'],
+        positional: ['entryId'],
+        minPositional: 1,
+      },
+      rest
+    );
     const sourceId = requireValue(args.source, '--source');
     if (args.raw === true) {
       const entry = await ctx.dispatcher.readEntryRaw(sourceId, args.entryId);
       if (ctx.json) {
-        ctx.printJson(entry);
+        emitJsonWithEnvelope(ctx, { id: entry.id, packId: entry.packId, sourceId: entry.sourceId, trust: entry.trust, meta: entry.meta });
       } else {
         ctx.stdout.write(`${entry.bodyMd}`);
+        const envelope = buildEnvelopeMeta(entry.bodyMd ?? '', { truncated: false, truncatedBy: null });
+        ctx.stderr.write(`${JSON.stringify({ _meta: envelope })}\n`);
       }
       return 0;
     }
-    const framed = await ctx.dispatcher.dispatch('kb_read', { sourceId, entryId: args.entryId });
+    const toolArgs = { sourceId, entryId: args.entryId };
+    if (args.outline === true) toolArgs.outline = true;
+    if (args.section !== undefined) toolArgs.section = args.section;
+    if (args['line-range'] !== undefined) toolArgs.lineRange = args['line-range'];
+    if (args['max-bytes'] !== undefined) {
+      toolArgs.maxBytes = parseInteger(args['max-bytes'], '--max-bytes', { min: 1, max: 16384 });
+    }
+    if (args.cursor !== undefined) {
+      decodeCursor(args.cursor);
+      toolArgs.cursor = args.cursor;
+    }
+    const framed = await ctx.dispatcher.dispatch('kb_read', toolArgs);
     if (ctx.json) {
-      ctx.printJson(framed);
+      emitJsonWithEnvelope(ctx, framed);
+    } else if (args.outline === true || args.section !== undefined || args['line-range'] !== undefined) {
+      if (framed.outline) {
+        for (const heading of framed.outline) {
+          ctx.print(`${'  '.repeat(heading.level - 1)}${heading.slug} (line ${heading.line})`);
+        }
+      } else {
+        ctx.stdout.write(`${framed.content}\n`);
+      }
     } else {
       ctx.stdout.write(`${framed.content}\n`);
     }
@@ -615,7 +862,7 @@ async function cmdEntry(ctx, argv) {
     const args = parseSubArgs(
       ctx,
       {
-        string: ['source', 'entry-id', 'title', 'category', 'file', 'body', 'summary', 'status', 'version', 'path', 'branch', 'dry-run-token'],
+        string: ['source', 'entry-id', 'title', 'category', 'file', 'body', 'status', 'version', 'path', 'branch', 'dry-run-token'],
         multi: ['tag', 'phrase', 'alias'],
         boolean: ['dry-run'],
       },
@@ -635,7 +882,6 @@ async function cmdEntry(ctx, argv) {
     if (Array.isArray(args.tag)) toolArgs.tags = args.tag;
     if (Array.isArray(args.phrase)) toolArgs.phrases = args.phrase;
     if (Array.isArray(args.alias)) toolArgs.aliases = args.alias;
-    if (args.summary !== undefined) toolArgs.summary = args.summary;
     if (args.status !== undefined) toolArgs.status = oneOf(args.status, ['active', 'draft', 'deprecated'], '--status');
     if (args.version !== undefined) toolArgs.version = args.version;
     if (args.path !== undefined) toolArgs.path = args.path;
@@ -643,7 +889,7 @@ async function cmdEntry(ctx, argv) {
     Object.assign(toolArgs, dryRunFlags(args));
     const envelope = await ctx.dispatcher.dispatch('kb_entry_save', toolArgs);
     if (ctx.json) {
-      ctx.printJson(envelope);
+      emitJsonWithEnvelope(ctx, envelope, { truncated: false, truncatedBy: null });
     } else if (!ctx.quiet) {
       for (const line of mutationLines(envelope)) ctx.print(line);
     }
@@ -653,7 +899,7 @@ async function cmdEntry(ctx, argv) {
     const args = parseSubArgs(
       ctx,
       {
-        string: ['source', 'reason', 'target-trust', 'branch', 'dry-run-token'],
+        string: ['source', 'reason', 'replaced-by', 'target-trust', 'branch', 'dry-run-token'],
         boolean: ['dry-run'],
         positional: ['entryId'],
         minPositional: 1,
@@ -665,12 +911,13 @@ async function cmdEntry(ctx, argv) {
       entryId: args.entryId,
     };
     if (args.reason !== undefined) toolArgs.reason = args.reason;
+    if (args['replaced-by'] !== undefined) toolArgs.replacedBy = args['replaced-by'];
     if (args['target-trust'] !== undefined) toolArgs.targetTrust = oneOf(args['target-trust'], TRUST_NAMES, '--target-trust');
     if (args.branch !== undefined) toolArgs.branch = args.branch;
     Object.assign(toolArgs, dryRunFlags(args));
     const envelope = await ctx.dispatcher.dispatch('kb_entry_remove', toolArgs);
     if (ctx.json) {
-      ctx.printJson(envelope);
+      emitJsonWithEnvelope(ctx, envelope, { truncated: false, truncatedBy: null });
     } else if (!ctx.quiet) {
       for (const line of mutationLines(envelope)) ctx.print(line);
     }
@@ -1523,7 +1770,38 @@ async function cmdInstance(ctx, argv) {
   throw new UsageError(`Unknown instance subcommand '${String(sub)}' (expected bind|unbind|bindings)`);
 }
 
-async function cmdMcp(ctx) {
+export async function statsCost(ctx = {}) {
+  const mod = await import('../../scripts/check-cost-budget.mjs');
+  return mod.runCostBudget();
+}
+
+async function cmdStats(ctx, argv) {
+  const args = parseSubArgs(ctx, { boolean: ['cost'] }, argv);
+  if (args.cost !== true) throw new UsageError('Usage: kb stats --cost [--json]');
+  const report = await statsCost(ctx);
+  const metrics = report.metrics ?? report;
+  if (ctx.json) {
+    ctx.printJson({
+      ok: report.ok,
+      ...metrics,
+      metrics,
+      ceilings: report.ceilings,
+      failures: report.failures,
+    });
+  } else if (!ctx.quiet) {
+    ctx.print(`tools/list: ${metrics.toolsListBytes} B (~${approxTokens(metrics.toolsListBytes)} tokens)`);
+    ctx.print(`entry density D1: ${Number(metrics.entryDensityBytes).toFixed(1)} B`);
+    ctx.print(`warm payload bytes P50=${metrics.warmP50} P95=${metrics.warmP95}`);
+    ctx.print(`cold CLI start ms P50=${Number(metrics.coldP50).toFixed(1)} P95=${Number(metrics.coldP95).toFixed(1)}`);
+  }
+  return 0;
+}
+
+async function cmdMcp(ctx, argv = []) {
+  const args = parseSubArgs(ctx, { boolean: ['structured-json'] }, argv);
+  const structuredJson =
+    args['structured-json'] === true ||
+    ctx.env?.KB_MCP_STRUCTURED_JSON === '1';
   const server = runStdioServer({
     input: ctx.stdin,
     output: ctx.stdout,
@@ -1532,6 +1810,7 @@ async function cmdMcp(ctx) {
     version: packageVersion(),
     instance: ctx.instance,
     serverName: ctx.instance === 'default' ? 'kb' : `kb-${ctx.instance}`,
+    structuredJson,
   });
   await server.done;
   return 0;
@@ -1630,9 +1909,20 @@ export async function runCli(argv, opts = {}) {
     });
 
     switch (command) {
-      case 'catalog':
-        if (commandArgv[0] !== 'list') throw new UsageError("Usage: kb catalog list [--pack <dir> | --source <id>] [--limit <n>]");
-        return await cmdCatalogList(ctx, commandArgv.slice(1));
+      case 'catalog': {
+        const sub = commandArgv[0];
+        if (sub === 'list') return await cmdCatalogList(ctx, commandArgv.slice(1));
+        if (sub === 'brief') return await cmdCatalogBrief(ctx, commandArgv.slice(1));
+        if (sub === 'facets') return await cmdCatalogFacets(ctx, commandArgv.slice(1));
+        if (sub === 'context') return await cmdCatalogContext(ctx, commandArgv.slice(1));
+        throw new UsageError(
+          'Usage: kb catalog list|brief|facets|context [--pack <dir>|--source <id>] [--budget <tokens>]'
+        );
+      }
+      case 'context':
+        return await cmdCatalogContext(ctx, commandArgv);
+      case 'stats':
+        return await cmdStats(ctx, commandArgv);
       case 'source':
         return await cmdSource(ctx, commandArgv);
       case 'entry':
@@ -1650,7 +1940,7 @@ export async function runCli(argv, opts = {}) {
       case 'daemon':
         return await cmdDaemon(ctx, commandArgv);
       case 'mcp':
-        return await cmdMcp(ctx);
+        return await cmdMcp(ctx, commandArgv);
       case 'help':
       case '--help':
         stdout.write(HELP);

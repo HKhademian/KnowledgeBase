@@ -4,6 +4,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import crypto from 'node:crypto';
+import { parseLine1Header } from '../../src/core/header.mjs';
 import { parseJsonl } from '../../src/core/jsonl.mjs';
 import { createDynamicDriver } from '../../src/drivers/dynamic-driver.mjs';
 import { INDEX_KINDS } from '../../src/drivers/normalize.mjs';
@@ -91,7 +93,6 @@ async function seedPack(storage, { packId, trust, entries, edges = [] }) {
     title: `Pack ${packId}`,
     version: '1.0.0',
     trust,
-    description: `Test pack ${packId}`,
     entryCount: entries.length,
     updatedAt: '2026-12-30T10:00:00Z',
   };
@@ -143,6 +144,8 @@ describe('PA-021: All 8 Canonical REST API Routes, Mutation Wall, Tombstones & S
             tags: ['official', 'spec'],
             phrases: ['official core guide'],
             updatedAt: '2026-12-30T10:00:00Z',
+            sha256: 'a'.repeat(64),
+            byteLength: 128,
           },
           bodyMd: '# Official Core Guide\n\nAuthoritative content.\n',
           tombstoned: false,
@@ -165,6 +168,8 @@ describe('PA-021: All 8 Canonical REST API Routes, Mutation Wall, Tombstones & S
             tags: ['ops', 'team'],
             phrases: ['team runbook'],
             updatedAt: '2026-12-30T10:00:00Z',
+            sha256: 'b'.repeat(64),
+            byteLength: 128,
           },
           bodyMd: '# Team Runbook\n\nPrivate team procedures.\n',
           tombstoned: false,
@@ -186,6 +191,8 @@ describe('PA-021: All 8 Canonical REST API Routes, Mutation Wall, Tombstones & S
             tags: ['private'],
             phrases: ['alice private note'],
             updatedAt: '2026-12-30T10:00:00Z',
+            sha256: 'c'.repeat(64),
+            byteLength: 128,
           },
           bodyMd: '# Private\n\nOnly Alice may read this.\n',
           tombstoned: false,
@@ -319,16 +326,22 @@ describe('PA-021: All 8 Canonical REST API Routes, Mutation Wall, Tombstones & S
     });
     assert.equal(badKind.status, 400);
 
-    // Route 4: GET /v1/packs/{packId}/entries/{entryId}
+    // Route 4: GET /v1/packs/{packId}/entries/{entryId} serves raw canonical markdown
     const entryRes = await fetch(
       `${baseUrl}/v1/packs/official-pack/entries/${encodeURIComponent('official-pack/core-guide')}`,
       { headers: { Authorization: 'Bearer token-alice' } }
     );
     assert.equal(entryRes.status, 200);
-    const entryData = await entryRes.json();
-    assert.equal(entryData.meta.id, 'official-pack/core-guide');
-    assert.equal(entryData.bodyMd, '# Official Core Guide\n\nAuthoritative content.\n');
-    assert.equal(entryData.tombstoned, false);
+    assert.match(entryRes.headers.get('content-type'), /^text\/markdown; charset=utf-8$/);
+    assert.equal(entryRes.headers.get('x-content-type-options'), 'nosniff');
+    const etag = entryRes.headers.get('etag');
+    assert.match(etag, /^"sha256:[0-9a-f]{64}"$/);
+    const rawText = await entryRes.text();
+    const parsedEntry = parseLine1Header(rawText, { packId: 'official-pack' });
+    assert.equal(parsedEntry.header.id, 'official-pack/core-guide');
+    assert.equal(parsedEntry.bodyMd, '# Official Core Guide\n\nAuthoritative content.\n');
+    const digest = crypto.createHash('sha256').update(Buffer.from(rawText, 'utf8')).digest('hex');
+    assert.equal(etag, `"sha256:${digest}"`);
   });
 
   it('enforces 2-step single-use dryRunToken mutation wall on POST and DELETE + canTombstone non-escalation', async () => {
@@ -514,7 +527,7 @@ describe('PA-021: All 8 Canonical REST API Routes, Mutation Wall, Tombstones & S
         })
       ).text()
     );
-    assert.ok(tsIdx.some((t) => t.id === 'team-pack/deploy-checklist' && t.reason === 'deprecated'));
+    assert.ok(tsIdx.some((t) => t.id === 'team-pack/deploy-checklist' && t.reasonCode === 'withdrawn'));
 
     const entriesIdx = parseJsonl(
       await (
@@ -805,6 +818,101 @@ describe('PA-021: All 8 Canonical REST API Routes, Mutation Wall, Tombstones & S
     });
     assert.equal(putTextRes.status, 403);
     assert.equal((await putTextRes.json()).code, 'KB_CSRF_INVALID');
+  });
+
+  it('dynamic driver rejects tampered body digests and mismatched line-1 ids', async () => {
+    const makeGuard = (fetchImpl) => ({
+      async assertUrlAllowed(rawUrl) {
+        return { url: rawUrl, origin: new URL(rawUrl).origin, hostname: new URL(rawUrl).hostname, resolvedIps: ['127.0.0.1'] };
+      },
+      async safeFetch(rawUrl, init = {}) {
+        return fetchImpl ? fetchImpl(rawUrl, init) : fetch(rawUrl, { ...init, redirect: 'manual' });
+      },
+    });
+    const encoder = new TextEncoder();
+    const makeDriver = (fetchImpl) =>
+      createDynamicDriver(
+        {
+          id: 'team-pack',
+          packId: 'team-pack',
+          backend: 'dynamic',
+          transport: 'rest-api',
+          uri: 'https://rest.example.invalid',
+          trust: 'team',
+          mode: 'ro',
+          authRef: 'a',
+        },
+        {
+          lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+          fetch: fetchImpl,
+          resolveAuth: async () => 'token',
+          ssrfGuard: makeGuard(fetchImpl),
+        }
+      );
+
+    const baseMeta = {
+      schemaVersion: 1,
+      packId: 'team-pack',
+      title: 'Team Pack',
+      version: '1.0.0',
+      trust: 'team',
+      entryCount: 1,
+      updatedAt: '2026-12-30T10:00:00Z',
+    };
+    const scalarEntry = {
+      id: 'team-pack/runbook',
+      path: 'runbook.md',
+      title: 'Team Runbook',
+      category: 'operations',
+      updatedAt: '2026-12-30T10:00:00Z',
+      sha256: 'b'.repeat(64),
+      byteLength: 64,
+    };
+    const tagRows = [{ tag: 'ops', count: 1, ids: ['team-pack/runbook'] }];
+    const phraseRows = [{ phrase: 'team runbook', count: 1, ids: ['team-pack/runbook'] }];
+
+    const jsonResponse = (payload, headers = {}) =>
+      new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json', ...headers } });
+    const linesResponse = (rows) =>
+      new Response(rows.length > 0 ? `${rows.map((row) => JSON.stringify(row)).join('\n')}\n` : '', {
+        status: 200,
+        headers: { 'content-type': 'application/x-ndjson', 'x-kb-active-sha': 'c'.repeat(64) },
+      });
+
+    const digestBadDriver = makeDriver(async (url) => {
+      if (url.endsWith('/manifest')) return jsonResponse({ sourceKey: 'team-pack', packId: 'team-pack', activeSha: 'c'.repeat(64), trust: 'team', etag: '"e1"', updatedAt: '2026-12-30T10:00:00Z', packJson: baseMeta });
+      if (url.endsWith('/index/entries')) return linesResponse([scalarEntry]);
+      if (url.endsWith('/index/tags')) return linesResponse(tagRows);
+      if (url.endsWith('/index/phrases')) return linesResponse(phraseRows);
+      if (url.endsWith('/index/tombstones')) return linesResponse([]);
+      if (url.includes('/entries/')) {
+        const body = encoder.encode('<!-- kb: {"id":"team-pack/runbook","title":"Team Runbook","category":"operations","tags":["ops"],"phrases":["team runbook"],"updatedAt":"2026-12-30T10:00:00Z"} -->\nTampered\n');
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/markdown; charset=utf-8', etag: `"sha256:${'0'.repeat(64)}"` } });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    await assert.rejects(
+      () => digestBadDriver.readEntry('team-pack/runbook', { includeBody: true }),
+      { code: 'KB_ENTRY_DIGEST_MISMATCH' }
+    );
+
+    const idBadDriver = makeDriver(async (url) => {
+      if (url.endsWith('/manifest')) return jsonResponse({ sourceKey: 'team-pack', packId: 'team-pack', activeSha: 'c'.repeat(64), trust: 'team', etag: '"e1"', updatedAt: '2026-12-30T10:00:00Z', packJson: baseMeta });
+      if (url.endsWith('/index/entries')) return linesResponse([scalarEntry]);
+      if (url.endsWith('/index/tags')) return linesResponse(tagRows);
+      if (url.endsWith('/index/phrases')) return linesResponse(phraseRows);
+      if (url.endsWith('/index/tombstones')) return linesResponse([]);
+      if (url.includes('/entries/')) {
+        const body = encoder.encode('<!-- kb: {"id":"team-pack/other","title":"Other","category":"operations","tags":["ops"],"phrases":["team runbook"],"updatedAt":"2026-12-30T10:00:00Z"} -->\nBody\n');
+        const digest = crypto.createHash('sha256').update(Buffer.from(body)).digest('hex');
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/markdown; charset=utf-8', etag: `"sha256:${digest}"` } });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    await assert.rejects(
+      () => idBadDriver.readEntry('team-pack/runbook', { includeBody: true }),
+      { code: 'KB_ENTRY_ID_MISMATCH' }
+    );
   });
 
   it('keys shardCache on stable cacheHostKey instead of client-controlled Host header', async () => {

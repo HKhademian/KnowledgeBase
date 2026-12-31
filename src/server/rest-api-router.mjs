@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { serializeLine1Header } from '../core/header.mjs';
 import { assertUtf8LfNoBom } from '../core/jsonl.mjs';
-import { assertValidSchema } from '../core/schemas.mjs';
+import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
 import { computeEntrySha256 } from '../pack/indexer.mjs';
 import {
   canTombstone,
@@ -27,6 +27,7 @@ import {
 } from '../drivers/normalize.mjs';
 
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
+export const KB_RAW_ENTRY_MAX_BYTES = 1_048_576;
 const RAW_TRAVERSAL_RE = /%00|%5c|\\|\0|(?:^|\/|%2f)(?:\.|%2e){1,2}(?:$|\/|%2f)/i;
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 const ALLOWED_MUTATION_CONTENT_TYPES = new Set([
@@ -131,6 +132,19 @@ function sendNotModified(res, etag) {
     'X-Content-Type-Options': 'nosniff',
   });
   res.end();
+}
+
+function sendMarkdown(res, statusCode, bodyInput, etag, extraHeaders = {}) {
+  const body = Buffer.isBuffer(bodyInput) ? bodyInput : Buffer.from(String(bodyInput ?? ''), 'utf8');
+  res.writeHead(statusCode, {
+    'Content-Type': 'text/markdown; charset=utf-8',
+    'Cache-Control': 'private, no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    ETag: etag,
+    'Content-Length': String(body.byteLength),
+    ...extraHeaders,
+  });
+  res.end(body);
 }
 
 function parseRawRequestTarget(rawUrl) {
@@ -751,12 +765,32 @@ export function createRestApiRouter(opts = {}) {
 
     const row = rows[0];
     const cleanMeta = normalizeEntryMeta({ ...row.meta, id: row.entryId }, packId);
-
-    sendJson(res, 200, {
-      meta: cleanMeta,
-      bodyMd: row.bodyMd,
-      tombstoned: row.tombstoned === true,
-    });
+    const headerCandidate = {
+      id: row.entryId,
+      title: cleanMeta.title,
+      category: cleanMeta.category,
+      tags: cleanMeta.tags,
+      phrases: cleanMeta.phrases,
+      updatedAt: cleanMeta.updatedAt,
+      ...(cleanMeta.status !== undefined ? { status: cleanMeta.status } : {}),
+      ...(cleanMeta.version !== undefined ? { version: cleanMeta.version } : {}),
+      ...(cleanMeta.aliases !== undefined ? { aliases: cleanMeta.aliases } : {}),
+    };
+    assertValidSchema('header', headerCandidate);
+    const doc = serializeLine1Header(headerCandidate, row.bodyMd ?? '', { packId });
+    const docBytes = Buffer.from(doc, 'utf8');
+    if (docBytes.byteLength > KB_RAW_ENTRY_MAX_BYTES) {
+      throw new RestApiError(`Entry '${entryId}' exceeds maximum raw size of ${KB_RAW_ENTRY_MAX_BYTES} bytes`, {
+        code: 'KB_ENTRY_TOO_LARGE',
+        statusCode: 413,
+      });
+    }
+    const etag = `"sha256:${computeEntrySha256(docBytes)}"`;
+    if (etagMatchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      sendNotModified(res, etag);
+      return;
+    }
+    sendMarkdown(res, 200, docBytes, etag, { 'X-KB-Active-Sha': head.activeSha });
   }
 
   async function handlePostPackEntry(req, res, caller, packId) {
@@ -790,7 +824,6 @@ export function createRestApiRouter(opts = {}) {
       tags: rawMeta.tags,
       phrases: rawMeta.phrases,
       updatedAt: rawMeta.updatedAt ?? new Date(nowFn()).toISOString(),
-      ...(rawMeta.summary !== undefined ? { summary: rawMeta.summary } : {}),
       ...(rawMeta.status !== undefined ? { status: rawMeta.status } : {}),
       ...(rawMeta.version !== undefined ? { version: rawMeta.version } : {}),
       ...(rawMeta.aliases !== undefined ? { aliases: rawMeta.aliases } : {}),
@@ -811,10 +844,22 @@ export function createRestApiRouter(opts = {}) {
         ...headerCandidate,
         path: entryPath,
         sha256: computeEntrySha256(serializedDoc),
+        byteLength: Buffer.byteLength(serializedDoc, 'utf8'),
       },
       packId
     );
-    assertValidSchema('indexEntry', savedMeta);
+    const scalarIndexEntry = {
+      id: savedMeta.id,
+      path: savedMeta.path,
+      title: savedMeta.title,
+      category: savedMeta.category,
+      updatedAt: savedMeta.updatedAt,
+      sha256: savedMeta.sha256,
+      byteLength: savedMeta.byteLength,
+      ...(savedMeta.status !== undefined ? { status: savedMeta.status } : {}),
+      ...(savedMeta.version !== undefined ? { version: savedMeta.version } : {}),
+    };
+    assertValidSchema('indexEntry', scalarIndexEntry);
 
     const head = await storage.getRepoHead(packId);
     if (!head) {
@@ -1008,10 +1053,9 @@ export function createRestApiRouter(opts = {}) {
       );
     }
 
-    const reason =
-      typeof body.reason === 'string' && body.reason.trim().length > 0
-        ? body.reason.trim()
-        : 'removed';
+    const reasonCode = reasonCodeFor(
+      typeof body.reasonCode === 'string' && body.reasonCode.length > 0 ? body.reasonCode : body.reason
+    );
     const replacedBy =
       typeof body.replacedBy === 'string' && body.replacedBy.length > 0
         ? body.replacedBy
@@ -1019,13 +1063,19 @@ export function createRestApiRouter(opts = {}) {
     if (replacedBy !== undefined) {
       validateEntryId(packId, replacedBy);
     }
+    if (reasonCode === 'superseded' && replacedBy === undefined) {
+      throw new RestApiError('superseded requires replacedBy', {
+        code: 'KB_INVALID_TOOL_ARGS',
+        statusCode: 400,
+      });
+    }
 
     const isDryRun = body.dryRun === true || searchParams.get('dryRun') === 'true';
     const canonicalArgs = {
       principalId: caller.principalId,
       packId,
       entryId,
-      reason,
+      reasonCode,
       targetTrust,
       ...(replacedBy !== undefined ? { replacedBy } : {}),
     };
@@ -1042,7 +1092,8 @@ export function createRestApiRouter(opts = {}) {
           packId,
           entryId,
           action: 'tombstone',
-          reason,
+          reasonCode,
+          ...(replacedBy !== undefined ? { replacedBy } : {}),
           targetTrust,
         },
       });
@@ -1074,7 +1125,7 @@ export function createRestApiRouter(opts = {}) {
           entryId: row.entryId,
           meta: {
             ...row.meta,
-            tombstoneReason: reason,
+            reasonCode,
             deletedAt,
             targetTrust,
             ...(replacedBy !== undefined ? { replacedBy } : {}),
@@ -1112,7 +1163,7 @@ export function createRestApiRouter(opts = {}) {
 
     const tombstone = {
       id: entryId,
-      reason,
+      reasonCode,
       deletedAt,
       emitterPackId: packId,
       targetTrust,

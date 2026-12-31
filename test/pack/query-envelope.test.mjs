@@ -12,6 +12,7 @@ import {
   wrapUntrustedEntry,
 } from '../../src/pack/envelope.mjs';
 import { buildPackIndexes } from '../../src/pack/indexer.mjs';
+import { createStaticDriver } from '../../src/drivers/static-driver.mjs';
 import { PackQueryError, applyTombstones, queryPack } from '../../src/pack/query.mjs';
 import { TrustError } from '../../src/pack/trust.mjs';
 
@@ -22,7 +23,6 @@ const SAMPLE_ENTRIES = [
     category: 'security',
     tags: ['auth', 'keychain', 'zero-trust'],
     phrases: ['os keychain vault', 'encrypted fallback'],
-    summary: 'How credentials stay in OS native vaults',
     aliases: ['vault-guide'],
     status: 'active',
     updatedAt: '2026-12-30T18:00:00Z',
@@ -34,7 +34,6 @@ const SAMPLE_ENTRIES = [
     category: 'federation',
     tags: ['catalog', 'polling'],
     phrases: ['catalog heads', 'jittered polling'],
-    summary: 'Coalesced head polling with offline fallback',
     status: 'active',
     updatedAt: '2026-12-30T20:00:00Z',
     bodyMd: '# Polling Body\n\nDetailed polling prose.\n',
@@ -45,7 +44,6 @@ const SAMPLE_ENTRIES = [
     category: 'security',
     tags: ['daemon', 'ipc', 'zero-trust'],
     phrases: ['unix domain socket', 'named pipe acl'],
-    summary: 'Zero-TCP local IPC rules',
     status: 'draft',
     updatedAt: '2026-12-30T19:00:00Z',
     bodyMd: '# Daemon Body\n\nIPC socket details.\n',
@@ -65,17 +63,20 @@ test('PA-008: queryPack supports text search, filters, deterministic sorting, pa
   assert.equal(allRes.hasMore, false);
   assert.deepEqual(
     allRes.entries.map((e) => e.id),
-    ['core-pack/auth-keychain', 'core-pack/catalog-polling', 'core-pack/daemon-ipc']
+    ['core-pack/catalog-polling', 'core-pack/daemon-ipc', 'core-pack/auth-keychain']
   );
   for (const item of allRes.entries) {
     assert.equal(Object.prototype.hasOwnProperty.call(item, 'bodyMd'), false);
     assert.equal(JSON.stringify(item).includes('Secret Body'), false);
   }
 
-  // Opt-in includeBody: true returns bodyMd
-  const withBody = queryPack(packData, { text: 'keychain', includeBody: true });
-  assert.equal(withBody.entries.length, 1);
-  assert.match(withBody.entries[0].bodyMd, /# Secret Body/);
+  // queryPack rejects truthy/non-false includeBody with KB_INVALID_TOOL_ARGS
+  assert.throws(
+    () => queryPack(packData, { text: 'keychain', includeBody: true }),
+    (err) => err instanceof PackQueryError && err.code === 'KB_INVALID_TOOL_ARGS'
+  );
+  const withFalse = queryPack(packData, { text: 'keychain', includeBody: false });
+  assert.equal(withFalse.entries.length, 1);
 
   // 2. Category, tag, phrase, status, trust filters
   assert.equal(queryPack(packData, { category: 'security' }).total, 2);
@@ -86,10 +87,10 @@ test('PA-008: queryPack supports text search, filters, deterministic sorting, pa
   assert.equal(queryPack(packData, { trust: 'official' }).total, 3);
   assert.equal(queryPack(packData, { trust: 'local' }).total, 0);
 
-  // 3. Text search across id, title, category, tags, phrases, summary, aliases
+  // 3. Text search across id, title, category, tags, phrases, aliases
   assert.equal(queryPack(packData, { text: 'vault-guide' }).entries[0].id, 'core-pack/auth-keychain');
   assert.equal(queryPack(packData, { text: 'named pipe' }).entries[0].id, 'core-pack/daemon-ipc');
-  assert.equal(queryPack(packData, { text: 'offline fallback' }).entries[0].id, 'core-pack/catalog-polling');
+  assert.equal(queryPack(packData, { text: 'catalog-polling' }).entries[0].id, 'core-pack/catalog-polling');
 
   // 4. Deterministic sorting & pagination (limit / offset)
   const sortedByUpdatedDesc = queryPack(packData, { sortBy: 'updatedAt', sortOrder: 'desc' });
@@ -142,7 +143,7 @@ test('PA-008 / SEC-P1-01: applyTombstones and queryPack enforce canTombstone non
       // Authorized: official core-pack tombstoning its own official entry
       {
         id: 'core-pack/retired-doc',
-        reason: 'Officially retired',
+        reasonCode: 'withdrawn',
         deletedAt: '2026-12-30T21:00:00Z',
       },
     ],
@@ -157,7 +158,7 @@ test('PA-008 / SEC-P1-01: applyTombstones and queryPack enforce canTombstone non
       // Unauthorized trust escalation: team (3) attempting to tombstone official (4) entry!
       {
         id: 'core-pack/critical-policy',
-        reason: 'Malicious lower-trust suppression attempt',
+        reasonCode: 'invalid',
         deletedAt: '2026-12-30T22:00:00Z',
       },
     ],
@@ -182,7 +183,7 @@ test('PA-008 / SEC-P1-01: applyTombstones and queryPack enforce canTombstone non
       {
         id: 'core-pack/critical-policy',
         emitterPackId: 'core-pack',
-        reason: 'Cross-pack spoofed tombstone attack',
+        reasonCode: 'invalid',
         deletedAt: '2026-12-30T22:30:00Z',
       },
     ],
@@ -273,7 +274,7 @@ test('PA-008: cross-pack collision resolution picks official over team regardles
   );
 });
 
-test('PA-008: queryPack can query a built pack directory directly on disk', () => {
+test('PA-008: queryPack can query a built pack directory directly on disk', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-query-fs-'));
   try {
     fs.writeFileSync(
@@ -286,7 +287,6 @@ test('PA-008: queryPack can query a built pack directory directly on disk', () =
             title: 'Disk Pack',
             version: '1.0.0',
             trust: 'project',
-            description: 'On-disk query test',
             entryCount: 1,
             updatedAt: '2026-12-30T20:00:00Z',
           },
@@ -316,9 +316,24 @@ test('PA-008: queryPack can query a built pack directory directly on disk', () =
     const metaOnly = queryPack(tmp, { tag: 'disk' });
     assert.equal(metaOnly.total, 1);
     assert.equal(metaOnly.entries[0].bodyMd, undefined);
+    assert.deepEqual(metaOnly.entries[0].tags, ['disk']);
 
-    const hydrated = queryPack(tmp, { tag: 'disk', includeBody: true });
-    assert.equal(hydrated.entries[0].bodyMd, '# Disk Body\n\nHydrated on demand.\n');
+    assert.throws(
+      () => queryPack(tmp, { tag: 'disk', includeBody: true }),
+      (err) => err instanceof PackQueryError && err.code === 'KB_INVALID_TOOL_ARGS'
+    );
+
+    const driver = createStaticDriver({
+      id: 'disk-pack',
+      backend: 'static',
+      transport: 'static-fs',
+      uri: tmp,
+      trust: 'project',
+      mode: 'ro',
+      enabled: true,
+    });
+    const full = await driver.readEntry('disk-pack/guide', { includeBody: true });
+    assert.equal(full.bodyMd, '# Disk Body\n\nHydrated on demand.\n');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -646,7 +661,6 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
           title: 'Disk Pack',
           version: '1.0.0',
           trust: 'project',
-          description: 'Symlink defense test pack',
           entryCount: 1,
           updatedAt: '2026-12-30T20:00:00Z',
         },
@@ -746,7 +760,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
       (err) => err instanceof PackQueryError && err.code === 'KB_SYMLINK_REJECTED'
     );
 
-    // 7. Traversal path during body hydration fails closed with KB_PATH_CONTAINMENT_VIOLATION
+    // 7. Metadata queries reject includeBody even with traversal-like paths
     assert.throws(
       () =>
         queryPack(
@@ -765,7 +779,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
           },
           { includeBody: true }
         ),
-      (err) => err instanceof PackQueryError && err.code === 'KB_PATH_CONTAINMENT_VIOLATION'
+      (err) => err instanceof PackQueryError && err.code === 'KB_INVALID_TOOL_ARGS'
     );
   } finally {
     fs.rmSync(baseTmp, { recursive: true, force: true });

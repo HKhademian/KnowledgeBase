@@ -25,6 +25,7 @@ import {
 } from '../config/registries.mjs';
 import { parseJsonl } from '../core/jsonl.mjs';
 import { queryPack } from '../pack/query.mjs';
+import { joinEntryRollups } from '../drivers/normalize.mjs';
 import {
   DEFAULT_MAX_FRAME_BYTES,
   DaemonRequestError,
@@ -932,11 +933,12 @@ function loadLeanPackIndexFromDir(packDir) {
         return parseJsonl(fs.readFileSync(p), schema ? { schema } : {});
       };
 
-      entries = readOptionalShard('entries.jsonl', 'indexEntry').map(stripBodyFromLeanEntry);
+      const rawEntries = readOptionalShard('entries.jsonl', 'indexEntry').map(stripBodyFromLeanEntry);
       tombstones = readOptionalShard('tombstones.jsonl', 'tombstone');
       categories = readOptionalShard('categories.jsonl', 'indexCategory');
       tags = readOptionalShard('tags.jsonl', 'indexTag');
       phrases = readOptionalShard('phrases.jsonl', 'indexPhrase');
+      entries = joinEntryRollups(rawEntries, tags, phrases);
     }
   } catch (err) {
     if (isDaemonSecurityError(err)) throw err;
@@ -1012,10 +1014,32 @@ function executeLeanQuery(cachedValue, queryOpts = {}) {
   const requiredTags = Array.isArray(safeOpts.tags) ? safeOpts.tags : [];
   const requiredCategory = typeof safeOpts.category === 'string' ? safeOpts.category : null;
 
+  const rollupTags = new Map();
+  const rollupPhrases = new Map();
+  for (const row of Array.isArray(cachedValue?.tags) ? cachedValue.tags : []) {
+    if (!isPlainObject(row) || typeof row.tag !== 'string' || !Array.isArray(row.ids)) continue;
+    for (const id of row.ids) {
+      if (!rollupTags.has(id)) rollupTags.set(id, []);
+      rollupTags.get(id).push(row.tag);
+    }
+  }
+  for (const row of Array.isArray(cachedValue?.phrases) ? cachedValue.phrases : []) {
+    if (!isPlainObject(row) || typeof row.phrase !== 'string' || !Array.isArray(row.ids)) continue;
+    for (const id of row.ids) {
+      if (!rollupPhrases.has(id)) rollupPhrases.set(id, []);
+      rollupPhrases.get(id).push(row.phrase);
+    }
+  }
+  const tagsFor = (item) =>
+    Array.isArray(item.tags) ? item.tags : rollupTags.get(item.id) ?? [];
+  const phrasesFor = (item) =>
+    Array.isArray(item.phrases) ? item.phrases : rollupPhrases.get(item.id) ?? [];
+
   let filtered = entries.filter((item) => {
     if (!isPlainObject(item)) return false;
     if (requiredCategory !== null && item.category !== requiredCategory) return false;
-    const itemTags = Array.isArray(item.tags) ? item.tags : [];
+    const itemTags = tagsFor(item);
+    const itemPhrases = phrasesFor(item);
     if (requiredTag !== null && !itemTags.includes(requiredTag)) return false;
     if (requiredTags.length > 0 && !requiredTags.every((t) => itemTags.includes(t))) return false;
     if (tokens.length > 0) {
@@ -1023,9 +1047,8 @@ function executeLeanQuery(cachedValue, queryOpts = {}) {
         item.id ?? '',
         item.title ?? '',
         item.category ?? '',
-        item.summary ?? '',
         ...itemTags,
-        ...(Array.isArray(item.phrases) ? item.phrases : []),
+        ...itemPhrases,
       ]
         .join(' ')
         .toLowerCase();

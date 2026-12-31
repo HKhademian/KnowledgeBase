@@ -15,6 +15,7 @@ import {
   assertSafeRelativePosixPath,
   assertValidIndexKind,
   computeContentSha256,
+  joinEntryRollups,
   normalizeEntryRecord,
   normalizeQueryResult,
   normalizeRepoHead,
@@ -24,6 +25,12 @@ import {
 
 const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const OPTIONAL_ROOT_FALLBACK_KINDS = new Set(['repos', 'tombstones']);
+const INDEX_FILE_PATHS = Object.freeze({
+  entries: 'index/entries.jsonl',
+  categories: 'index/categories.jsonl',
+  tags: 'index/tags.jsonl',
+  phrases: 'index/phrases.jsonl',
+});
 
 function resolveLocalFsUri(uri) {
   if (uri.startsWith('file://')) {
@@ -327,7 +334,7 @@ export function createStaticDriver(source, opts = {}) {
   async function getIndex(kind) {
     assertValidIndexKind(kind);
     const schema = INDEX_KIND_SCHEMAS[kind];
-    const indexPath = `index/${kind}.jsonl`;
+    const indexPath = INDEX_FILE_PATHS[kind] ?? `index/${kind}.jsonl`;
 
     let rawBuf = await readFileBytes(indexPath, { optional: true });
     if (rawBuf === null && OPTIONAL_ROOT_FALLBACK_KINDS.has(kind)) {
@@ -385,7 +392,13 @@ export function createStaticDriver(source, opts = {}) {
     const effective = effectiveTrust(normalizedSource.trust, manifest.trust);
     validateEntryId(packId, entryId);
 
-    const [entries, tombstones] = await Promise.all([getIndex('entries'), getIndex('tombstones')]);
+    const [rawEntries, tombstones, tagRows, phraseRows] = await Promise.all([
+      getIndex('entries'),
+      getIndex('tombstones'),
+      getIndex('tags'),
+      getIndex('phrases'),
+    ]);
+    const entries = joinEntryRollups(rawEntries, tagRows, phraseRows);
     const matched = entries.find((item) => item.id === entryId);
     const tombstoned = isEntryTombstoned(packId, effective, entryId, tombstones);
 
@@ -446,7 +459,13 @@ export function createStaticDriver(source, opts = {}) {
     const packId = manifest.packId;
     const effective = effectiveTrust(normalizedSource.trust, manifest.trust);
     const sourceId = sourceIdFallback ?? packId;
-    const [entries, tombstones] = await Promise.all([getIndex('entries'), getIndex('tombstones')]);
+    const [rawEntries, tombstones, tagRows, phraseRows] = await Promise.all([
+      getIndex('entries'),
+      getIndex('tombstones'),
+      getIndex('tags'),
+      getIndex('phrases'),
+    ]);
+    const entries = joinEntryRollups(rawEntries, tagRows, phraseRows);
 
     const includeBody = queryOpts.includeBody === true;
     const rawResult = queryPack(

@@ -7,6 +7,7 @@ import {
   REPO_EDGE_SCHEMA,
   TOMBSTONE_SCHEMA,
   assertValidSchema,
+  reasonCodeFor,
 } from '../core/schemas.mjs';
 import { canonicalizeRepoUri } from '../pack/discovery.mjs';
 import {
@@ -384,8 +385,8 @@ export function normalizeEntryMeta(rawMeta, packId) {
   if (typeof rawMeta.sha256 === 'string' && rawMeta.sha256.length > 0) {
     meta.sha256 = rawMeta.sha256;
   }
-  if (typeof rawMeta.summary === 'string') {
-    meta.summary = rawMeta.summary;
+  if (Number.isInteger(rawMeta.byteLength) && rawMeta.byteLength >= 0) {
+    meta.byteLength = rawMeta.byteLength;
   }
   if (typeof rawMeta.status === 'string') {
     meta.status = rawMeta.status;
@@ -490,7 +491,7 @@ export function normalizeQueryResult(rawResult, opts = {}) {
 
     if (meta.path !== undefined) projected.path = meta.path;
     if (meta.sha256 !== undefined) projected.sha256 = meta.sha256;
-    if (meta.summary !== undefined) projected.summary = meta.summary;
+    if (meta.byteLength !== undefined) projected.byteLength = meta.byteLength;
     if (meta.status !== undefined) projected.status = meta.status;
     if (meta.version !== undefined) projected.version = meta.version;
     if (meta.aliases !== undefined) projected.aliases = [...meta.aliases];
@@ -576,6 +577,30 @@ function canonicalizeKeyOrder(record, keyOrder) {
   return ordered;
 }
 
+export function joinEntryRollups(entryRows = [], tagRows = [], phraseRows = []) {
+  const tagsById = new Map();
+  const phrasesById = new Map();
+  for (const row of tagRows) {
+    if (!isPlainObject(row) || typeof row.tag !== 'string' || !Array.isArray(row.ids)) continue;
+    for (const id of row.ids) {
+      if (!tagsById.has(id)) tagsById.set(id, []);
+      tagsById.get(id).push(row.tag);
+    }
+  }
+  for (const row of phraseRows) {
+    if (!isPlainObject(row) || typeof row.phrase !== 'string' || !Array.isArray(row.ids)) continue;
+    for (const id of row.ids) {
+      if (!phrasesById.has(id)) phrasesById.set(id, []);
+      phrasesById.get(id).push(row.phrase);
+    }
+  }
+  return entryRows.map((row) => {
+    const tags = [...new Set(tagsById.get(row.id) ?? [])].sort(compareCodeUnits);
+    const phrases = [...new Set(phrasesById.get(row.id) ?? [])].sort(compareCodeUnits);
+    return { ...row, tags, phrases };
+  });
+}
+
 export function computePackIndexProjections(
   packId,
   packTrust,
@@ -598,14 +623,15 @@ export function computePackIndexProjections(
     validateEntryId(packId, entryId);
 
     if (row.tombstoned === true) {
+      const rawReasonText =
+        typeof rawMeta.tombstoneReason === 'string'
+          ? rawMeta.tombstoneReason
+          : typeof rawMeta.reasonCode === 'string'
+            ? rawMeta.reasonCode
+            : 'withdrawn';
       const tsRecord = {
         id: entryId,
-        reason:
-          typeof rawMeta.tombstoneReason === 'string' && rawMeta.tombstoneReason.length > 0
-            ? rawMeta.tombstoneReason
-            : typeof rawMeta.reason === 'string' && rawMeta.reason.length > 0
-              ? rawMeta.reason
-              : 'removed',
+        reasonCode: reasonCodeFor(rawReasonText),
         deletedAt:
           typeof rawMeta.deletedAt === 'string' && rawMeta.deletedAt.length > 0
             ? rawMeta.deletedAt
@@ -634,11 +660,9 @@ export function computePackIndexProjections(
       path: cleanMeta.path ?? `${slug}.md`,
       title: cleanMeta.title,
       category: cleanMeta.category,
-      tags: cleanMeta.tags,
-      phrases: cleanMeta.phrases,
       updatedAt: cleanMeta.updatedAt,
     };
-    for (const optKey of ['sha256', 'summary', 'status', 'version', 'aliases']) {
+    for (const optKey of ['sha256', 'byteLength', 'status', 'version']) {
       if (cleanMeta[optKey] !== undefined && INDEX_ENTRY_ALLOWED_KEYS.has(optKey)) {
         indexEntry[optKey] = cleanMeta[optKey];
       }
@@ -646,25 +670,25 @@ export function computePackIndexProjections(
     assertValidSchema('indexEntry', indexEntry);
     entries.push(indexEntry);
 
-    if (!categoryBuckets.has(indexEntry.category)) {
-      categoryBuckets.set(indexEntry.category, new Set());
+    if (!categoryBuckets.has(cleanMeta.category)) {
+      categoryBuckets.set(cleanMeta.category, new Set());
     }
-    categoryBuckets.get(indexEntry.category).add(indexEntry.id);
+    categoryBuckets.get(cleanMeta.category).add(cleanMeta.id);
 
-    for (const tag of indexEntry.tags) {
+    for (const tag of cleanMeta.tags) {
       if (!tagBuckets.has(tag)) {
         tagBuckets.set(tag, new Set());
       }
-      tagBuckets.get(tag).add(indexEntry.id);
+      tagBuckets.get(tag).add(cleanMeta.id);
     }
 
-    for (const rawPhrase of indexEntry.phrases) {
+    for (const rawPhrase of cleanMeta.phrases) {
       const normalizedPhrase = rawPhrase.trim().toLowerCase();
       if (normalizedPhrase.length === 0) continue;
       if (!phraseBuckets.has(normalizedPhrase)) {
         phraseBuckets.set(normalizedPhrase, new Set());
       }
-      phraseBuckets.get(normalizedPhrase).add(indexEntry.id);
+      phraseBuckets.get(normalizedPhrase).add(cleanMeta.id);
     }
   }
 
@@ -730,7 +754,7 @@ export function computePackIndexProjections(
     (a, b) =>
       compareCodeUnits(a.id, b.id) ||
       compareCodeUnits(a.deletedAt, b.deletedAt) ||
-      compareCodeUnits(a.reason, b.reason)
+      compareCodeUnits(a.reasonCode, b.reasonCode)
   );
 
   const serialized = {

@@ -37,7 +37,6 @@ function writeSyntheticPack(dir, overrides = {}) {
     title: 'Alpha Knowledge Pack',
     version: '1.0.0',
     trust: 'team',
-    description: 'Synthetic clean-room test pack',
     entryCount: 3,
     updatedAt: ISO_TS,
     ...overrides.pack,
@@ -59,7 +58,6 @@ function writeSyntheticPack(dir, overrides = {}) {
         tags: ['ops', 'reliability', 'ops'],
         phrases: ['Zero Trust Boundary', 'Deterministic Build'],
         updatedAt: '2026-12-30T19:00:00Z',
-        summary: 'Zebra operational notes',
         status: 'active',
         version: '1.2.0',
         aliases: ['z-guide', 'a-guide', 'z-guide'],
@@ -142,7 +140,7 @@ test('TC-P1-02: deterministic byte-for-byte index rebuild, zero prose duplicatio
     const unsortedTombstones = [
       {
         id: 'alpha-pack/old-zeta',
-        reason: 'Deprecated old zeta entry',
+        reasonCode: 'withdrawn',
         deletedAt: '2026-12-30T15:00:00Z',
         emitterPackId: 'alpha-pack',
         replacedBy: 'alpha-pack/zebra-guide',
@@ -150,7 +148,7 @@ test('TC-P1-02: deterministic byte-for-byte index rebuild, zero prose duplicatio
       },
       {
         id: 'alpha-pack/old-alpha',
-        reason: 'Removed obsolete draft',
+        reasonCode: 'reorganized',
         deletedAt: '2026-12-30T12:00:00Z',
       },
     ];
@@ -218,11 +216,12 @@ test('TC-P1-02: deterministic byte-for-byte index rebuild, zero prose duplicatio
     );
     const zebraEntry = entries[2];
     assert.equal(zebraEntry.path, 'guides/zebra.md');
-    assert.deepEqual(zebraEntry.tags, ['ops', 'reliability']);
-    assert.deepEqual(zebraEntry.aliases, ['a-guide', 'z-guide']);
-    assert.equal(zebraEntry.summary, 'Zebra operational notes');
+    assert.equal('tags' in zebraEntry, false);
+    assert.equal('phrases' in zebraEntry, false);
+    assert.equal(Object.prototype.hasOwnProperty.call(zebraEntry, 'aliases'), false);
     assert.equal(zebraEntry.status, 'active');
     assert.equal(zebraEntry.version, '1.2.0');
+    assert.equal(zebraEntry.byteLength, fs.readFileSync(path.join(tmp, 'guides', 'zebra.md')).byteLength);
     assert.equal(
       zebraEntry.sha256,
       computeEntrySha256(fs.readFileSync(path.join(tmp, 'guides', 'zebra.md')))
@@ -380,7 +379,7 @@ test('TC-P1-02 / SEC-P1-01: indexer rejects symlinks, cross-pack ID spoofing, un
       tombstones: [
         {
           id: 'other-pack/target',
-          reason: 'Cross-pack attack',
+          reasonCode: 'invalid',
           deletedAt: ISO_TS,
         },
       ],
@@ -395,7 +394,7 @@ test('TC-P1-02 / SEC-P1-01: indexer rejects symlinks, cross-pack ID spoofing, un
       tombstones: [
         {
           id: 'alpha-pack/zebra-guide',
-          reason: 'Escalation attempt',
+          reasonCode: 'invalid',
           deletedAt: ISO_TS,
           targetTrust: 'official',
         },

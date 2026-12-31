@@ -66,7 +66,6 @@ function buildEmbeddedDogfoodFixture(destDir) {
     title: 'KnowledgeBase Portable Dogfood Pack',
     version: '1.0.0',
     trust: 'official',
-    description: 'Embedded clean-room fixture pack when no external pack is provided',
     entryCount: 2,
     updatedAt: '2026-12-30T10:00:00Z',
   };
@@ -187,7 +186,7 @@ describe('TC-P1-03 Dogfood: Portable Pack Parity Across static-fs, git-local, an
         const parsed = parseLine1Header(rawBuf, { packId: built.pack.packId });
         return {
           entryId: entryMeta.id,
-          meta: entryMeta,
+          meta: { ...entryMeta, tags: parsed.header.tags, phrases: parsed.header.phrases },
           bodyMd: parsed.bodyMd,
           tombstoned: false,
         };
@@ -202,7 +201,7 @@ describe('TC-P1-03 Dogfood: Portable Pack Parity Across static-fs, git-local, an
             tags: [],
             phrases: [],
             updatedAt: ts.deletedAt,
-            tombstoneReason: ts.reason,
+            reasonCode: ts.reasonCode,
             deletedAt: ts.deletedAt,
             ...(ts.targetTrust ? { targetTrust: ts.targetTrust } : {}),
             ...(ts.replacedBy ? { replacedBy: ts.replacedBy } : {}),

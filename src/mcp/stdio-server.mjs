@@ -1,5 +1,12 @@
 import fs from 'node:fs';
-import { CORE_MCP_TOOLS, CORE_TOOL_NAMES, ToolError, normalizeToolError } from './tools.mjs';
+import {
+  CORE_MCP_TOOLS,
+  CORE_TOOL_NAMES,
+  ToolError,
+  buildEnvelopeMeta,
+  envelopeMetaOf,
+  normalizeToolError,
+} from './tools.mjs';
 
 export const MAX_FRAME_BYTES = 1024 * 1024;
 export const MAX_BUFFER_BYTES = MAX_FRAME_BYTES * 4;
@@ -33,6 +40,10 @@ export const JSONRPC_ERROR_CODES = Object.freeze({
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function approxTokens(bytes) {
+  return Math.ceil(bytes / 4);
 }
 
 export function assertNoPrototypeKeys(value, pointer = '$') {
@@ -230,6 +241,10 @@ export function createRequestHandler(opts = {}) {
   });
   const toolDefs = opts.tools ?? CORE_MCP_TOOLS;
   const toolByName = new Map(toolDefs.map((t) => [t.name, t]));
+  const structuredJson =
+    opts.structuredJson === true ||
+    opts.env?.KB_MCP_STRUCTURED_JSON === '1' ||
+    (opts.env === undefined && process.env.KB_MCP_STRUCTURED_JSON === '1');
   let initialized = false;
 
   function errorResponse(id, err) {
@@ -286,13 +301,18 @@ export function createRequestHandler(opts = {}) {
     const args = params.arguments ?? {};
     try {
       const result = await dispatcher.dispatch(params.name, args);
-      const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      const text = typeof result === 'string' ? result : JSON.stringify(result);
+      const richEnvelope = buildEnvelopeMeta(text, envelopeMetaOf(result) ?? {});
       const response = {
-        content: [{ type: 'text', text }],
+        content: [
+          { type: 'text', text },
+          { type: 'text', text: JSON.stringify({ _meta: richEnvelope }) },
+        ],
         isError: false,
+        _meta: { kb: richEnvelope },
       };
-      if (result !== null && typeof result === 'object') {
-        response.structuredContent = result;
+      if (structuredJson && params.name !== 'kb_read' && result !== null && typeof result === 'object') {
+        response['structuredContent'] = result;
       }
       log({ event: 'tool.ok', tool: params.name });
       return resultResponse(id, response);
@@ -303,7 +323,7 @@ export function createRequestHandler(opts = {}) {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({ error: { code: toolErr.code, message: toolErr.message }, tool: params.name }, null, 2),
+            text: JSON.stringify({ error: { code: toolErr.code, message: toolErr.message }, tool: params.name }),
           },
         ],
         isError: true,

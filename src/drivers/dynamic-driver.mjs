@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import { resolveAuth, tlsOptions } from '../core/constants.mjs';
+import { parseLine1Header } from '../core/header.mjs';
 import { parseJsonl } from '../core/jsonl.mjs';
-import { assertValidSchema } from '../core/schemas.mjs';
+import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
 import { queryPack } from '../pack/query.mjs';
 import { canTombstone, effectiveTrust, validateEntryId, validatePackId } from '../pack/trust.mjs';
 import { AclCache, PartitionedShardCache } from '../security/acl-cache.mjs';
@@ -10,6 +12,7 @@ import {
   DriverError,
   INDEX_KIND_SCHEMAS,
   assertValidIndexKind,
+  joinEntryRollups,
   normalizeEntryRecord,
   normalizeQueryResult,
   normalizeRepoHead,
@@ -356,15 +359,18 @@ export function createDynamicDriver(source, opts = {}) {
     const sourceId = normalizedSource.id ?? packId;
     validateEntryId(packId, entryId);
 
+    const [rawEntries, tombstones, tagRows, phraseRows] = await Promise.all([
+      getIndex('entries', { packId, activeSha: env.activeSha }),
+      getIndex('tombstones', { packId, activeSha: env.activeSha }),
+      getIndex('tags', { packId, activeSha: env.activeSha }),
+      getIndex('phrases', { packId, activeSha: env.activeSha }),
+    ]);
+    const entries = joinEntryRollups(rawEntries, tagRows, phraseRows);
+    const matched = entries.find((item) => item.id === entryId);
+    const tombstoned = isEntryTombstoned(packId, effective, entryId, tombstones);
+
     const includeBody = readOpts.includeBody === true;
     if (!includeBody) {
-      const [entries, tombstones] = await Promise.all([
-        getIndex('entries', { packId, activeSha: env.activeSha }),
-        getIndex('tombstones', { packId, activeSha: env.activeSha }),
-      ]);
-      const matched = entries.find((item) => item.id === entryId);
-      const tombstoned = isEntryTombstoned(packId, effective, entryId, tombstones);
-
       if (!matched) {
         if (tombstoned && readOpts.includeTombstoned === true) {
           return normalizeEntryRecord(
@@ -393,10 +399,14 @@ export function createDynamicDriver(source, opts = {}) {
       });
     }
 
+    if (tombstoned && readOpts.includeTombstoned !== true) {
+      return null;
+    }
+
     const response = await apiFetch(
       'GET',
       `/v1/packs/${encodeURIComponent(packId)}/entries/${encodeURIComponent(entryId)}`,
-      { aclScope: 'pack:read' }
+      { aclScope: 'pack:read', extraHeaders: { Accept: 'text/markdown' } }
     );
 
     if (response.status === 404) {
@@ -406,18 +416,37 @@ export function createDynamicDriver(source, opts = {}) {
       await parseErrorAndThrow(response, `GET /v1/packs/${packId}/entries/${entryId} failed`);
     }
 
-    const payload = JSON.parse(await readBoundedText(response, maxBytes));
-    if (payload.tombstoned === true && readOpts.includeTombstoned !== true) {
-      return null;
+    const received = Buffer.from(await response.arrayBuffer());
+    if (received.byteLength > maxBytes) {
+      throw new DriverError(`Dynamic REST API response exceeded ${maxBytes} bytes`, {
+        code: 'KB_RESPONSE_TOO_LARGE',
+        statusCode: 413,
+      });
     }
-
-    return normalizeEntryRecord(payload, {
+    const etag = response.headers.get('etag') ?? '';
+    const etagMatch = /^"sha256:([0-9a-f]{64})"$/.exec(etag.trim());
+    const actualDigest = crypto.createHash('sha256').update(received).digest('hex');
+    if (!etagMatch || etagMatch[1] !== actualDigest) {
+      throw new DriverError('Dynamic entry digest does not match the ETag sha256 header', {
+        code: 'KB_ENTRY_DIGEST_MISMATCH',
+        statusCode: 502,
+      });
+    }
+    const parsed = parseLine1Header(received, { packId });
+    if (parsed.header.id !== entryId) {
+      throw new DriverError(
+        `Dynamic entry header id '${parsed.header.id}' does not match requested '${entryId}'`,
+        { code: 'KB_ENTRY_ID_MISMATCH', statusCode: 502 }
+      );
+    }
+    const baseMeta = matched ?? { ...parsed.header, path: `${entryId.slice(packId.length + 1)}.md` };
+    return normalizeEntryRecord(baseMeta, {
       includeBody: true,
       packId,
       sourceId,
       trust: effective,
-      tombstoned: payload.tombstoned === true,
-      bodyMd: payload.bodyMd,
+      tombstoned,
+      bodyMd: parsed.bodyMd,
     });
   }
 
@@ -434,10 +463,13 @@ export function createDynamicDriver(source, opts = {}) {
     const effective = env.trust;
     const sourceId = normalizedSource.id ?? packId;
 
-    const [entries, tombstones] = await Promise.all([
+    const [rawEntries, tombstones, tagRows, phraseRows] = await Promise.all([
       getIndex('entries', { packId, activeSha: env.activeSha }),
       getIndex('tombstones', { packId, activeSha: env.activeSha }),
+      getIndex('tags', { packId, activeSha: env.activeSha }),
+      getIndex('phrases', { packId, activeSha: env.activeSha }),
     ]);
+    const entries = joinEntryRollups(rawEntries, tagRows, phraseRows);
 
     const includeBody = queryOpts.includeBody === true;
     const rawResult = queryPack(
@@ -578,8 +610,12 @@ export function createDynamicDriver(source, opts = {}) {
       });
     }
 
+    const reasonCode = reasonCodeFor(removeOpts.reasonCode ?? removeOpts.reason ?? 'removed');
+    if (reasonCode === 'superseded' && (typeof removeOpts.replacedBy !== 'string' || removeOpts.replacedBy.length === 0)) {
+      throw new DriverError('superseded requires replacedBy', { code: 'KB_INVALID_TOOL_ARGS', statusCode: 400 });
+    }
     const payload = {
-      ...(removeOpts.reason !== undefined ? { reason: removeOpts.reason } : {}),
+      reasonCode,
       ...(removeOpts.targetTrust !== undefined ? { targetTrust: removeOpts.targetTrust } : {}),
       ...(removeOpts.emitterTrust !== undefined ? { emitterTrust: removeOpts.emitterTrust } : {}),
       ...(removeOpts.emitterPackId !== undefined ? { emitterPackId: removeOpts.emitterPackId } : {}),

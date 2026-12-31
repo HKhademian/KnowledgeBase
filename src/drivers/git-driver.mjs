@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveAuth, tlsOptions } from '../core/constants.mjs';
 import { parseLine1Header, serializeLine1Header } from '../core/header.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
-import { assertValidSchema } from '../core/schemas.mjs';
+import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
 import { buildPackIndexes } from '../pack/indexer.mjs';
 import { queryPack } from '../pack/query.mjs';
 import {
@@ -31,6 +31,7 @@ import {
   INDEX_KIND_SCHEMAS,
   assertSafeRelativePosixPath,
   assertValidIndexKind,
+  joinEntryRollups,
   normalizeEntryRecord,
   normalizeQueryResult,
   normalizeRepoHead,
@@ -698,6 +699,18 @@ export function createGitDriver(source, opts = {}) {
     return parseJsonl(rawBuf, { schema });
   }
 
+  async function loadJoinedEntries(repoDir, commitSha) {
+    const [entriesBuf, tagsBuf, phrasesBuf] = await Promise.all([
+      readTreeFile(repoDir, commitSha, 'index/entries.jsonl', { optional: false }),
+      readTreeFile(repoDir, commitSha, 'index/tags.jsonl', { optional: true }),
+      readTreeFile(repoDir, commitSha, 'index/phrases.jsonl', { optional: true }),
+    ]);
+    const rows = parseJsonl(entriesBuf, { schema: 'indexEntry' });
+    const tags = tagsBuf !== null ? parseJsonl(tagsBuf, { schema: 'indexTag' }) : [];
+    const phrases = phrasesBuf !== null ? parseJsonl(phrasesBuf, { schema: 'indexPhrase' }) : [];
+    return joinEntryRollups(rows, tags, phrases);
+  }
+
   async function readEntry(entryId, readOpts = {}) {
     if (readOpts !== undefined && !isPlainObject(readOpts)) {
       throw new DriverError('readEntry opts must be a plain object', {
@@ -716,12 +729,11 @@ export function createGitDriver(source, opts = {}) {
 
     validateEntryId(packId, entryId);
 
-    const [entriesBuf, tombstonesBuf] = await Promise.all([
-      readTreeFile(repoDir, commitSha, 'index/entries.jsonl', { optional: false }),
+    const [entries, tombstonesBuf] = await Promise.all([
+      loadJoinedEntries(repoDir, commitSha),
       readTreeFile(repoDir, commitSha, 'index/tombstones.jsonl', { optional: true }),
     ]);
 
-    const entries = parseJsonl(entriesBuf, { schema: 'indexEntry' });
     let tombstones = [];
     if (tombstonesBuf !== null) {
       tombstones = parseJsonl(tombstonesBuf, { schema: 'tombstone' });
@@ -796,12 +808,11 @@ export function createGitDriver(source, opts = {}) {
     const effective = effectiveTrust(normalizedSource.trust, manifest.trust);
     const sourceId = normalizedSource.id ?? packId;
 
-    const [entriesBuf, tombstonesBuf] = await Promise.all([
-      readTreeFile(repoDir, commitSha, 'index/entries.jsonl', { optional: false }),
+    const [entries, tombstonesBuf] = await Promise.all([
+      loadJoinedEntries(repoDir, commitSha),
       readTreeFile(repoDir, commitSha, 'index/tombstones.jsonl', { optional: true }),
     ]);
 
-    const entries = parseJsonl(entriesBuf, { schema: 'indexEntry' });
     let tombstones = [];
     if (tombstonesBuf !== null) {
       tombstones = parseJsonl(tombstonesBuf, { schema: 'tombstone' });
@@ -1010,7 +1021,6 @@ export function createGitDriver(source, opts = {}) {
       tags: rawMeta.tags,
       phrases: rawMeta.phrases,
       updatedAt: rawMeta.updatedAt ?? new Date().toISOString(),
-      ...(rawMeta.summary !== undefined ? { summary: rawMeta.summary } : {}),
       ...(rawMeta.status !== undefined ? { status: rawMeta.status } : {}),
       ...(rawMeta.version !== undefined ? { version: rawMeta.version } : {}),
       ...(rawMeta.aliases !== undefined ? { aliases: rawMeta.aliases } : {}),
@@ -1124,17 +1134,28 @@ export function createGitDriver(source, opts = {}) {
       );
     }
 
-    const reason =
-      typeof removeOpts.reason === 'string' && removeOpts.reason.trim().length > 0
-        ? removeOpts.reason.trim()
-        : 'removed';
+    const reasonCode = reasonCodeFor(removeOpts.reasonCode ?? removeOpts.reason ?? 'removed');
+    const replacedBy =
+      typeof removeOpts.replacedBy === 'string' && removeOpts.replacedBy.length > 0
+        ? removeOpts.replacedBy
+        : undefined;
+    if (replacedBy !== undefined) {
+      validateEntryId(packId, replacedBy);
+    }
+    if (reasonCode === 'superseded' && replacedBy === undefined) {
+      throw new DriverError('superseded requires replacedBy', {
+        code: 'KB_INVALID_TOOL_ARGS',
+        statusCode: 400,
+      });
+    }
 
     const canonicalArgs = {
       uri: normalizedSource.uri,
       packId,
       entryId,
-      reason,
+      reasonCode,
       targetTrust,
+      ...(replacedBy !== undefined ? { replacedBy } : {}),
       ...(removeOpts.branch ? { branch: removeOpts.branch } : {}),
     };
 
@@ -1150,7 +1171,8 @@ export function createGitDriver(source, opts = {}) {
         preview: {
           packId,
           entryId,
-          reason,
+          reasonCode,
+          ...(replacedBy !== undefined ? { replacedBy } : {}),
           targetTrust,
           transport,
         },
@@ -1164,9 +1186,10 @@ export function createGitDriver(source, opts = {}) {
     const deletedAt = new Date().toISOString();
     const tombstoneRow = {
       id: entryId,
-      reason,
+      reasonCode,
       deletedAt,
       emitterPackId: packId,
+      ...(replacedBy !== undefined ? { replacedBy } : {}),
       targetTrust,
     };
     assertValidSchema('tombstone', tombstoneRow);

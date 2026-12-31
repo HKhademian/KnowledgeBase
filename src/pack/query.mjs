@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { parseLine1Header } from '../core/header.mjs';
 import { parseJsonl } from '../core/jsonl.mjs';
 import {
   TrustError,
@@ -9,12 +8,16 @@ import {
   compareTrust,
   effectiveTrust,
   normalizeTrust,
+  trustRank,
   resolveEntryCollision,
   validateEntryId,
 } from './trust.mjs';
 
 const BOUND_PACK_ID = Symbol('kb.boundPackId');
 const BOUND_TRUST = Symbol('kb.boundTrust');
+
+export const KB_SEARCH_DEFAULT_LIMIT = 20;
+export const KB_SEARCH_MAX_LIMIT = 50;
 
 export class PackQueryError extends Error {
   constructor(message, { code = 'KB_PACK_QUERY_ERROR', cause = undefined } = {}) {
@@ -214,18 +217,10 @@ function normalizeEntryShape(rawEntry, defaults = {}) {
 
   if (baseMeta.path !== undefined) normalized.path = baseMeta.path;
   if (baseMeta.sha256 !== undefined) normalized.sha256 = baseMeta.sha256;
-  if (baseMeta.summary !== undefined) normalized.summary = baseMeta.summary;
+  if (baseMeta.byteLength !== undefined) normalized.byteLength = baseMeta.byteLength;
   if (baseMeta.status !== undefined) normalized.status = baseMeta.status;
   if (baseMeta.version !== undefined) normalized.version = baseMeta.version;
   if (Array.isArray(baseMeta.aliases)) normalized.aliases = [...baseMeta.aliases];
-
-  const bodyMd = rawEntry.bodyMd !== undefined ? rawEntry.bodyMd : baseMeta.bodyMd;
-  if (typeof bodyMd === 'string') {
-    normalized._bodyMd = bodyMd;
-  }
-  if (typeof defaults.packDir === 'string') {
-    normalized._packDir = defaults.packDir;
-  }
   if (rawEntry.tombstoned === true) {
     normalized._preTombstoned = true;
   }
@@ -362,6 +357,30 @@ export function applyTombstones(entries, tombstones = [], opts = {}) {
   return output;
 }
 
+function joinRollups(entryRows, tagRows = [], phraseRows = []) {
+  const tagsById = new Map();
+  const phrasesById = new Map();
+  for (const row of tagRows) {
+    if (!isPlainObject(row) || typeof row.tag !== 'string' || !Array.isArray(row.ids)) continue;
+    for (const id of row.ids) {
+      if (!tagsById.has(id)) tagsById.set(id, []);
+      tagsById.get(id).push(row.tag);
+    }
+  }
+  for (const row of phraseRows) {
+    if (!isPlainObject(row) || typeof row.phrase !== 'string' || !Array.isArray(row.ids)) continue;
+    for (const id of row.ids) {
+      if (!phrasesById.has(id)) phrasesById.set(id, []);
+      phrasesById.get(id).push(row.phrase);
+    }
+  }
+  return entryRows.map((row) => {
+    const tags = [...new Set(tagsById.get(row.id) ?? [])].sort(compareCodeUnits);
+    const phrases = [...new Set(phrasesById.get(row.id) ?? [])].sort(compareCodeUnits);
+    return { ...row, tags, phrases };
+  });
+}
+
 function loadPackUnitFromDir(packDir) {
   const canonicalRoot = resolveContainedPackRoot(packDir);
   const realPackManifestPath = assertContainedRegularFile(
@@ -417,7 +436,24 @@ function loadPackUnitFromDir(packDir) {
       'index/entries.jsonl'
     );
     if (realEntriesPath !== null) {
-      entries = parseJsonl(fs.readFileSync(realEntriesPath), { schema: 'indexEntry' });
+      const rawEntries = parseJsonl(fs.readFileSync(realEntriesPath), { schema: 'indexEntry' });
+      const realTagsPath = assertContainedRegularFile(
+        canonicalRoot,
+        path.join(realIndexDir, 'tags.jsonl'),
+        'index/tags.jsonl'
+      );
+      const realPhrasesPath = assertContainedRegularFile(
+        canonicalRoot,
+        path.join(realIndexDir, 'phrases.jsonl'),
+        'index/phrases.jsonl'
+      );
+      const tagRows =
+        realTagsPath !== null ? parseJsonl(fs.readFileSync(realTagsPath), { schema: 'indexTag' }) : [];
+      const phraseRows =
+        realPhrasesPath !== null
+          ? parseJsonl(fs.readFileSync(realPhrasesPath), { schema: 'indexPhrase' })
+          : [];
+      entries = joinRollups(rawEntries, tagRows, phraseRows);
     }
     realIndexTombstonesPath = assertContainedRegularFile(
       canonicalRoot,
@@ -505,61 +541,160 @@ function matchesTextQuery(entry, rawText) {
     entry.id,
     entry.title,
     entry.category,
-    entry.summary ?? '',
     ...entry.tags,
     ...entry.phrases,
     ...(entry.aliases ?? []),
-  ].map((s) => String(s).toLowerCase());
+  ].map((value) => String(value).toLowerCase());
 
   return tokens.every((token) => fields.some((field) => field.includes(token)));
 }
 
-function hydrateBodyIfNeeded(entry) {
-  if (typeof entry._bodyMd === 'string') {
-    return entry._bodyMd;
-  }
-  if (typeof entry._packDir === 'string' && typeof entry.path === 'string') {
-    const canonicalRoot = resolveContainedPackRoot(entry._packDir);
-    if (
-      entry.path.length === 0 ||
-      entry.path.includes('\0') ||
-      entry.path.includes('\\') ||
-      entry.path.startsWith('/')
-    ) {
-      throw new PackQueryError(`Entry path '${entry.path}' escapes pack root`, {
-        code: 'KB_PATH_CONTAINMENT_VIOLATION',
-      });
-    }
-    const parts = entry.path.split('/');
-    let currentPath = canonicalRoot;
-    for (let i = 0; i < parts.length; i += 1) {
-      const seg = parts[i];
-      if (!seg || seg === '.' || seg === '..') {
-        throw new PackQueryError(`Entry path '${entry.path}' escapes pack root`, {
-          code: 'KB_PATH_CONTAINMENT_VIOLATION',
-        });
-      }
-      currentPath = path.join(currentPath, seg);
-      if (i < parts.length - 1) {
-        const dirStat = fs.lstatSync(currentPath);
-        if (dirStat.isSymbolicLink()) {
-          throw new PackQueryError(`Symbolic link in '${entry.path}' is prohibited`, {
-            code: 'KB_SYMLINK_REJECTED',
-          });
-        }
+function relevanceScore(entry, rawText) {
+  if (typeof rawText !== 'string' || rawText.trim().length === 0) return 0;
+  const tokens = rawText.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const buckets = [
+    [String(entry.title ?? '').toLowerCase(), 5],
+    [String(entry.id ?? '').toLowerCase(), 3],
+    [String(entry.category ?? '').toLowerCase(), 2],
+    [
+      [...entry.tags, ...entry.phrases].map((v) => String(v).toLowerCase()),
+      2,
+    ],
+    [(entry.aliases ?? []).map((v) => String(v).toLowerCase()), 1],
+  ];
+  let score = 0;
+  for (const token of tokens) {
+    for (const [value, weight] of buckets) {
+      if (Array.isArray(value)) {
+        if (value.some((item) => item.includes(token))) score += weight;
+      } else if (value.includes(token)) {
+        score += weight;
       }
     }
-    const realTarget = assertContainedRegularFile(canonicalRoot, currentPath, entry.path, {
-      required: true,
-    });
-    const parsed = parseLine1Header(fs.readFileSync(realTarget), { packId: entry.packId });
-    return parsed.bodyMd;
   }
-  return '';
+  return score;
 }
 
-function projectQueryEntry(entry, { includeBody, includeTombstoned }) {
-  const projected = {
+export function defaultSortOrder(sortBy) {
+  if (sortBy === 'updatedAt' || sortBy === 'trust' || sortBy === 'relevance') return 'desc';
+  return 'asc';
+}
+
+export function resolveSortBy(queryOpts = {}) {
+  if (typeof queryOpts.sortBy === 'string' && queryOpts.sortBy.length > 0) return queryOpts.sortBy;
+  const text = queryOpts.text ?? queryOpts.query ?? queryOpts.q;
+  return typeof text === 'string' && text.trim().length > 0 ? 'relevance' : 'updatedAt';
+}
+
+export function sortKeyForEntry(entry, sortBy, text = '') {
+  if (sortBy === 'relevance') return relevanceScore(entry, text);
+  if (sortBy === 'updatedAt') {
+    const parsed = Date.parse(entry.updatedAt ?? '');
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (sortBy === 'title') return String(entry.title ?? '');
+  if (sortBy === 'id') return String(entry.id ?? '');
+  if (sortBy === 'trust') return trustRank(entry.effectiveTrust ?? entry.trust ?? 'local');
+  throw new PackQueryError(`Unsupported sortBy field '${String(sortBy)}'`, {
+    code: 'KB_INVALID_SORT_BY',
+  });
+}
+
+export function compareEntries(a, b, options = {}) {
+  const sortBy = options.sortBy ?? 'updatedAt';
+  const text = options.text ?? '';
+  const sortOrder = options.sortOrder ?? defaultSortOrder(sortBy);
+  const dir = sortOrder === 'desc' ? -1 : 1;
+  const keyA = sortKeyForEntry(a, sortBy, text);
+  const keyB = sortKeyForEntry(b, sortBy, text);
+  let cmp = 0;
+  if (typeof keyA === 'number' && typeof keyB === 'number') {
+    cmp = keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
+  } else {
+    cmp = compareCodeUnits(String(keyA), String(keyB));
+  }
+  if (cmp !== 0) return dir * cmp;
+  return compareCodeUnits(String(a.id), String(b.id));
+}
+
+function isEntryAfterCursor(entry, cursor, sortBy, sortOrder, text) {
+  const entryKey = sortKeyForEntry(entry, sortBy, text);
+  const cursorKey = cursor.k;
+  const dir = sortOrder === 'desc' ? -1 : 1;
+  let cmp;
+  if (typeof entryKey === 'number' && typeof cursorKey === 'number') {
+    cmp = entryKey < cursorKey ? -1 : entryKey > cursorKey ? 1 : 0;
+  } else if (typeof entryKey === 'number' || typeof cursorKey === 'number') {
+    throw new PackQueryError('Cursor position does not match the sort key type', {
+      code: 'KB_INVALID_TOOL_ARGS',
+    });
+  } else {
+    cmp = compareCodeUnits(String(entryKey), String(cursorKey));
+  }
+  if (cmp !== 0) return dir * cmp > 0;
+  return compareCodeUnits(String(entry.id), String(cursor.id)) > 0;
+}
+
+export function projectEntryFields(entry, fields) {
+  if (!Array.isArray(fields) || fields.length === 0) return { ...entry };
+  const projected = {};
+  for (const field of fields) {
+    if (typeof field === 'string' && entry[field] !== undefined) projected[field] = entry[field];
+  }
+  return projected;
+}
+
+export function applyGlobalPage(entries, options = {}) {
+  const sortBy = options.sortBy ?? 'updatedAt';
+  const sortOrder = options.sortOrder ?? defaultSortOrder(sortBy);
+  const text = options.text ?? '';
+  const cursor = options.cursor ?? null;
+  const offset = Number.isInteger(options.offset) && options.offset > 0 ? options.offset : 0;
+  const requestedLimit = options.limit;
+  const limit =
+    requestedLimit === undefined || requestedLimit === null
+      ? KB_SEARCH_DEFAULT_LIMIT
+      : requestedLimit;
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new PackQueryError('limit must be a non-negative integer', { code: 'KB_INVALID_TOOL_ARGS' });
+  }
+  if (limit > KB_SEARCH_MAX_LIMIT) {
+    throw new PackQueryError(`limit exceeds maximum of ${KB_SEARCH_MAX_LIMIT}`, {
+      code: 'KB_INVALID_TOOL_ARGS',
+    });
+  }
+
+  const sorted = [...entries].sort((a, b) => compareEntries(a, b, { sortBy, sortOrder, text }));
+  let remaining = sorted;
+  if (cursor !== null) {
+    remaining = remaining.filter((entry) => isEntryAfterCursor(entry, cursor, sortBy, sortOrder, text));
+  } else if (offset > 0) {
+    remaining = remaining.slice(offset);
+  }
+
+  const selected = remaining.slice(0, limit);
+  const truncated = remaining.length > selected.length;
+  const truncatedBy = truncated ? 'limit' : null;
+  const project = typeof options.project === 'function' ? options.project : (entry) => entry;
+  const items = selected.map((raw) => ({ raw, row: project(raw) }));
+  return {
+    items,
+    totalMatches: sorted.length,
+    truncated,
+    truncatedBy,
+    sortBy,
+    sortOrder,
+  };
+}
+
+function selectPage(entries, offset, limit) {
+  const start = offset > 0 ? Math.min(offset, entries.length) : 0;
+  const end = limit === null ? entries.length : Math.min(start + limit, entries.length);
+  return entries.slice(start, end);
+}
+
+function projectQueryEntry(entry, { fields, includeTombstoned }) {
+  const base = {
     id: entry.id,
     packId: entry.packId,
     sourceId: entry.sourceId,
@@ -571,20 +706,21 @@ function projectQueryEntry(entry, { includeBody, includeTombstoned }) {
     phrases: [...entry.phrases],
     updatedAt: entry.updatedAt,
   };
-
-  if (entry.path !== undefined) projected.path = entry.path;
-  if (entry.sha256 !== undefined) projected.sha256 = entry.sha256;
-  if (entry.summary !== undefined) projected.summary = entry.summary;
-  if (entry.status !== undefined) projected.status = entry.status;
-  if (entry.version !== undefined) projected.version = entry.version;
-  if (entry.aliases !== undefined) projected.aliases = [...entry.aliases];
-  if (includeTombstoned) projected.tombstoned = entry.tombstoned === true;
-
-  if (includeBody) {
-    projected.bodyMd = hydrateBodyIfNeeded(entry);
+  if (entry.path !== undefined) base.path = entry.path;
+  if (entry.sha256 !== undefined) base.sha256 = entry.sha256;
+  if (entry.byteLength !== undefined) base.byteLength = entry.byteLength;
+  if (entry.status !== undefined) base.status = entry.status;
+  if (entry.version !== undefined) base.version = entry.version;
+  if (entry.aliases !== undefined) base.aliases = [...entry.aliases];
+  if (includeTombstoned) base.tombstoned = entry.tombstoned === true;
+  if (Array.isArray(fields) && fields.length > 0) {
+    const projected = { id: entry.id };
+    for (const field of fields) {
+      if (typeof field === 'string' && base[field] !== undefined) projected[field] = base[field];
+    }
+    return projected;
   }
-
-  return projected;
+  return base;
 }
 
 export function queryPack(packData, queryOpts = {}) {
@@ -594,17 +730,29 @@ export function queryPack(packData, queryOpts = {}) {
     });
   }
 
+  if (queryOpts.includeBody !== undefined && queryOpts.includeBody !== false) {
+    throw new PackQueryError('Metadata queries do not support includeBody', {
+      code: 'KB_INVALID_TOOL_ARGS',
+    });
+  }
+
   const offset = queryOpts.offset ?? 0;
   if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0) {
     throw new RangeError(`offset must be a non-negative integer (received ${String(offset)})`);
   }
 
-  const limit = queryOpts.limit;
-  if (limit !== undefined && limit !== null) {
-    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 0) {
-      throw new RangeError(`limit must be a non-negative integer (received ${String(limit)})`);
+  const rawLimit = queryOpts.limit;
+  if (rawLimit !== undefined && rawLimit !== null) {
+    if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 0) {
+      throw new RangeError(`limit must be a non-negative integer (received ${String(rawLimit)})`);
+    }
+    if (rawLimit > KB_SEARCH_MAX_LIMIT) {
+      throw new PackQueryError(`limit exceeds maximum of ${KB_SEARCH_MAX_LIMIT}`, {
+        code: 'KB_INVALID_TOOL_ARGS',
+      });
     }
   }
+  const limit = rawLimit === null ? null : rawLimit === undefined ? KB_SEARCH_DEFAULT_LIMIT : rawLimit;
 
   const { units, extraTombstones } = extractPackUnits(packData);
 
@@ -655,12 +803,28 @@ export function queryPack(packData, queryOpts = {}) {
     const unitEntries = Array.isArray(unit.entries) ? unit.entries : [];
 
     for (const rawEntry of unitEntries) {
-      const normalized = normalizeEntryShape(rawEntry, {
+      let entrySource = rawEntry;
+      const sourceBase = isPlainObject(rawEntry?.meta) ? rawEntry.meta : rawEntry;
+      const sourceIdValue = rawEntry?.id ?? sourceBase?.id;
+      if (
+        typeof sourceIdValue === 'string' &&
+        (!Array.isArray(sourceBase?.tags) || !Array.isArray(sourceBase?.phrases)) &&
+        (Array.isArray(unit.tags) || Array.isArray(unit.phrases))
+      ) {
+        const joined = joinRollups(
+          [{ ...sourceBase, id: sourceIdValue }],
+          Array.isArray(unit.tags) ? unit.tags : [],
+          Array.isArray(unit.phrases) ? unit.phrases : []
+        )[0];
+        entrySource = isPlainObject(rawEntry?.meta)
+          ? { ...rawEntry, meta: { ...rawEntry.meta, tags: joined.tags, phrases: joined.phrases } }
+          : { ...rawEntry, tags: joined.tags, phrases: joined.phrases };
+      }
+      const normalized = normalizeEntryShape(entrySource, {
         packId: unitPackId,
         sourceId: unitSourceId,
         trust: unitTrust,
         effectiveTrust: unitTrust,
-        packDir: unit.packDir,
       });
 
       const existing = collisionMap.get(normalized.id);
@@ -705,19 +869,14 @@ export function queryPack(packData, queryOpts = {}) {
     includeTombstoned,
   });
 
-  // Prepare filter predicates
   const categorySet =
     queryOpts.category === undefined
       ? null
       : new Set(Array.isArray(queryOpts.category) ? queryOpts.category : [queryOpts.category]);
 
   const requiredTags = [];
-  if (typeof queryOpts.tag === 'string') {
-    requiredTags.push(queryOpts.tag);
-  }
-  if (Array.isArray(queryOpts.tags)) {
-    requiredTags.push(...queryOpts.tags);
-  }
+  if (typeof queryOpts.tag === 'string') requiredTags.push(queryOpts.tag);
+  if (Array.isArray(queryOpts.tags)) requiredTags.push(...queryOpts.tags);
 
   const normalizedPhraseFilter =
     typeof queryOpts.phrase === 'string' ? queryOpts.phrase.trim().toLowerCase() : null;
@@ -735,91 +894,50 @@ export function queryPack(packData, queryOpts = {}) {
     queryOpts.minTrust !== undefined ? normalizeTrust(queryOpts.minTrust) : null;
 
   const searchQuery = queryOpts.text ?? queryOpts.query ?? queryOpts.q;
+  const updatedAfterMs =
+    typeof queryOpts.updatedAfter === 'string' ? Date.parse(queryOpts.updatedAfter) : NaN;
+  const updatedBeforeMs =
+    typeof queryOpts.updatedBefore === 'string' ? Date.parse(queryOpts.updatedBefore) : NaN;
 
   const matched = activeEntries.filter((entry) => {
-    if (queryOpts.packId !== undefined && entry.packId !== queryOpts.packId) {
-      return false;
-    }
-    if (queryOpts.status !== undefined && entry.status !== queryOpts.status) {
-      return false;
-    }
-    if (categorySet !== null && !categorySet.has(entry.category)) {
-      return false;
-    }
-    if (requiredTags.length > 0 && !requiredTags.every((t) => entry.tags.includes(t))) {
-      return false;
-    }
+    if (queryOpts.packId !== undefined && entry.packId !== queryOpts.packId) return false;
+    if (queryOpts.status !== undefined && entry.status !== queryOpts.status) return false;
+    if (categorySet !== null && !categorySet.has(entry.category)) return false;
+    if (requiredTags.length > 0 && !requiredTags.every((t) => entry.tags.includes(t))) return false;
     if (
       normalizedPhraseFilter !== null &&
       !entry.phrases.some((p) => p.trim().toLowerCase() === normalizedPhraseFilter)
     ) {
       return false;
     }
-    if (trustFilterSet !== null && !trustFilterSet.has(entry.effectiveTrust)) {
-      return false;
+    if (trustFilterSet !== null && !trustFilterSet.has(entry.effectiveTrust)) return false;
+    if (minTrustFilter !== null && compareTrust(entry.effectiveTrust, minTrustFilter) < 0) return false;
+    if (searchQuery !== undefined && !matchesTextQuery(entry, searchQuery)) return false;
+    if (!Number.isNaN(updatedAfterMs)) {
+      const ms = Date.parse(entry.updatedAt ?? '');
+      if (Number.isNaN(ms) || ms < updatedAfterMs) return false;
     }
-    if (minTrustFilter !== null && compareTrust(entry.effectiveTrust, minTrustFilter) < 0) {
-      return false;
-    }
-    if (searchQuery !== undefined && !matchesTextQuery(entry, searchQuery)) {
-      return false;
+    if (!Number.isNaN(updatedBeforeMs)) {
+      const ms = Date.parse(entry.updatedAt ?? '');
+      if (Number.isNaN(ms) || ms > updatedBeforeMs) return false;
     }
     return true;
   });
 
-  const sortBy = queryOpts.sortBy ?? 'default';
-  const defaultOrder = sortBy === 'trust' ? 'desc' : 'asc';
-  const sortOrder = queryOpts.sortOrder ?? defaultOrder;
+  const sortBy = resolveSortBy(queryOpts);
+  const sortOrder = queryOpts.sortOrder ?? defaultSortOrder(sortBy);
   if (sortOrder !== 'asc' && sortOrder !== 'desc') {
     throw new PackQueryError(`Invalid sortOrder '${String(sortOrder)}'; expected 'asc' or 'desc'`, {
       code: 'KB_INVALID_SORT_ORDER',
     });
   }
-  const dirMultiplier = sortOrder === 'desc' ? -1 : 1;
-
-  matched.sort((a, b) => {
-    if (sortBy === 'default') {
-      const trustDiff = compareTrust(b.effectiveTrust, a.effectiveTrust);
-      if (trustDiff !== 0) return trustDiff;
-      return compareCodeUnits(a.id, b.id);
-    }
-    if (sortBy === 'id') {
-      return dirMultiplier * compareCodeUnits(a.id, b.id);
-    }
-    if (sortBy === 'trust') {
-      const trustDiff = dirMultiplier * compareTrust(a.effectiveTrust, b.effectiveTrust);
-      if (trustDiff !== 0) return trustDiff;
-      return compareCodeUnits(a.id, b.id);
-    }
-    if (sortBy === 'updatedAt') {
-      const aTime = Date.parse(a.updatedAt);
-      const bTime = Date.parse(b.updatedAt);
-      if (!Number.isNaN(aTime) && !Number.isNaN(bTime) && aTime !== bTime) {
-        return dirMultiplier * (aTime < bTime ? -1 : 1);
-      }
-      const strCmp = compareCodeUnits(a.updatedAt, b.updatedAt);
-      if (strCmp !== 0) return dirMultiplier * strCmp;
-      return compareCodeUnits(a.id, b.id);
-    }
-    if (sortBy === 'title') {
-      const titleCmp = compareCodeUnits(a.title, b.title);
-      if (titleCmp !== 0) return dirMultiplier * titleCmp;
-      return compareCodeUnits(a.id, b.id);
-    }
-    throw new PackQueryError(`Unsupported sortBy field '${String(sortBy)}'`, {
-      code: 'KB_INVALID_SORT_BY',
-    });
-  });
+  matched.sort((a, b) => compareEntries(a, b, { sortBy, sortOrder, text: searchQuery ?? '' }));
 
   const total = matched.length;
-  const pageSlice =
-    limit !== undefined && limit !== null
-      ? matched.slice(offset, offset + limit)
-      : matched.slice(offset);
-
-  const includeBody = queryOpts.includeBody === true;
+  const pageSlice = selectPage(matched, offset, limit);
+  const fields = queryOpts.fields;
   const projectedEntries = pageSlice.map((entry) =>
-    projectQueryEntry(entry, { includeBody, includeTombstoned })
+    projectQueryEntry(entry, { fields, includeTombstoned })
   );
 
   return {

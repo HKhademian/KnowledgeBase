@@ -368,7 +368,7 @@ function readAndSortAuthoredTombstones(canonicalRoot, packId, packTrust, fsImpl)
     (a, b) =>
       compareCodeUnits(a.row.id, b.row.id) ||
       compareCodeUnits(a.row.deletedAt, b.row.deletedAt) ||
-      compareCodeUnits(a.row.reason, b.row.reason) ||
+      compareCodeUnits(a.row.reasonCode, b.row.reasonCode) ||
       compareCodeUnits(a.serialized, b.serialized)
   );
 
@@ -435,25 +435,15 @@ export function buildPackIndexes(packDir, opts = {}) {
       path: relPath,
       title: header.title,
       category: header.category,
-      tags: sortedTags,
-      phrases: sortedPhrases,
       updatedAt: header.updatedAt,
+      sha256: computeEntrySha256(fileBuf),
+      byteLength: fileBuf.byteLength,
     };
-
-    if (opts.includeSha256 !== false) {
-      indexEntry.sha256 = computeEntrySha256(fileBuf);
-    }
-    if (header.summary !== undefined) {
-      indexEntry.summary = header.summary;
-    }
     if (header.status !== undefined) {
       indexEntry.status = header.status;
     }
     if (header.version !== undefined) {
       indexEntry.version = header.version;
-    }
-    if (header.aliases !== undefined) {
-      indexEntry.aliases = [...new Set(header.aliases)].sort(compareCodeUnits);
     }
 
     entries.push(indexEntry);
@@ -519,15 +509,11 @@ export function buildPackIndexes(packDir, opts = {}) {
     .sort(compareCodeUnits)
     .map((phrase) => {
       const ids = [...phraseBuckets.get(phrase)].sort(compareCodeUnits);
-      const row = {
+      return {
         phrase,
         count: ids.length,
         ids,
       };
-      if (opts.includePhraseCount === false) {
-        delete row.count;
-      }
-      return row;
     });
 
   const repos = readAndSortAuthoredRepos(canonicalRoot, fsImpl);

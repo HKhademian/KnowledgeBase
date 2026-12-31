@@ -69,7 +69,6 @@ function createFixturePack(packDir) {
     title: 'Parity Verification Pack',
     version: '1.0.0',
     trust: 'team',
-    description: 'Clean-room pack for 3-backend parity checks',
     entryCount: 3,
     updatedAt: '2026-12-30T10:00:00Z',
   };
@@ -85,7 +84,6 @@ function createFixturePack(packDir) {
         tags: ['jsonl', 'alpha'],
         phrases: ['alpha guide', 'strict jsonl'],
         updatedAt: '2026-12-30T09:00:00Z',
-        summary: 'Covers alpha architecture details',
         status: 'active',
       },
       bodyMd: '# Alpha Guide\n\nAlpha body prose with zero duplication in index.\n',
@@ -99,7 +97,6 @@ function createFixturePack(packDir) {
         tags: ['zero-trust', 'beta'],
         phrases: ['beta security', 'ssrf guard'],
         updatedAt: '2026-12-30T09:30:00Z',
-        summary: 'Covers beta security invariants',
         status: 'active',
       },
       bodyMd: '# Beta Reference\n\nBeta body content.\n',
@@ -135,7 +132,8 @@ function createFixturePack(packDir) {
   const tombstones = [
     {
       id: 'parity-pack/retired-entry',
-      reason: 'superseded by alpha',
+      reasonCode: 'superseded',
+      replacedBy: 'parity-pack/alpha',
       deletedAt: '2026-12-30T08:30:00Z',
       emitterPackId: 'parity-pack',
       targetTrust: 'team',
@@ -153,7 +151,7 @@ async function seedStorageFromBuiltPack(storage, packDir, built) {
     const parsed = parseLine1Header(rawBuf, { packId: built.pack.packId });
     return {
       entryId: entryMeta.id,
-      meta: entryMeta,
+      meta: { ...entryMeta, tags: parsed.header.tags, phrases: parsed.header.phrases },
       bodyMd: parsed.bodyMd,
       tombstoned: false,
     };
@@ -169,8 +167,9 @@ async function seedStorageFromBuiltPack(storage, packDir, built) {
         tags: [],
         phrases: [],
         updatedAt: ts.deletedAt,
-        tombstoneReason: ts.reason,
+        reasonCode: ts.reasonCode,
         deletedAt: ts.deletedAt,
+        ...(ts.replacedBy ? { replacedBy: ts.replacedBy } : {}),
         targetTrust: ts.targetTrust,
       },
       bodyMd: '',
@@ -456,10 +455,10 @@ describe('TC-P1-03: 3-Backend Driver Parity (static-fs, static-http, rest-api, g
     }
 
     // 5. Query with includeBody: true parity
-    const baselineQueryWithBody = await drivers['static-fs'].query({ includeBody: true });
+    const baselineQueryWithBody = await drivers['static-fs'].query({ includeBody: true, sortBy: 'id' });
     assert.ok(baselineQueryWithBody.entries[0].bodyMd.includes('# Alpha Guide'));
     for (const [name, driver] of Object.entries(drivers)) {
-      const q = await driver.query({ includeBody: true });
+      const q = await driver.query({ includeBody: true, sortBy: 'id' });
       assert.deepStrictEqual(q, baselineQueryWithBody, `${name} includeBody query diverged`);
     }
 

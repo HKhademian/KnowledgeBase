@@ -53,7 +53,6 @@ function createSamplePackOnDisk(baseDir, packId = 'alpha-docs') {
     title: 'Alpha Knowledge Pack',
     version: '1.0.0',
     trust: 'official',
-    description: 'Sample pack for kb-daemon RAM index lifecycle verification',
     entryCount: 2,
     updatedAt: '2026-12-30T10:00:00Z',
   };

@@ -97,7 +97,6 @@ export function createFixturePack(packDir, { packId = 'fixture-pack', title = 'F
         tags: ['alpha', 'jsonl'],
         phrases: ['alpha guide'],
         updatedAt: '2026-12-30T09:00:00Z',
-        summary: 'Alpha summary',
       },
       bodyMd: '# Alpha\n\nALPHA_BODY_PROSE_MARKER that must never leak into metadata-only output.\n',
     },
@@ -120,7 +119,6 @@ export function createFixturePack(packDir, { packId = 'fixture-pack', title = 'F
     title,
     version: '1.0.0',
     trust,
-    description: 'Deterministic fixture pack',
     entryCount: docs.length,
     updatedAt: '2026-12-30T10:00:00Z',
   };

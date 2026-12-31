@@ -7,7 +7,7 @@ import { writeEndpoints, upsertSource } from '../../src/config/registries.mjs';
 import { createDynamicDriver } from '../../src/drivers/dynamic-driver.mjs';
 import { createDaemonServer } from '../../src/daemon/server.mjs';
 import { createDriverFactory } from '../../src/mcp/runtime.mjs';
-import { KB_BATTERIES_METHOD } from '../../src/mcp/stdio-server.mjs';
+import { KB_BATTERIES_METHOD, createRequestHandler } from '../../src/mcp/stdio-server.mjs';
 import { FileTokenStore, MemoryTokenStore, TokenWall, runGuardedMutation } from '../../src/mcp/token-wall.mjs';
 import { CORE_TOOL_NAMES, createCoreToolDispatcher } from '../../src/mcp/tools.mjs';
 import { KB_BIN, NODE, REPO_ROOT, makeSandbox, createFixturePack } from '../cli/helpers.mjs';
@@ -16,9 +16,12 @@ const EXPECTED_TOOLS = [
   'kb_sources_list',
   'kb_search',
   'kb_read',
+  'kb_context',
   'kb_sync',
   'kb_source_init',
   'kb_source_add',
+  'kb_source_update',
+  'kb_source_doctor',
   'kb_source_remove',
   'kb_source_pin',
   'kb_source_toggle',
@@ -127,7 +130,7 @@ function startMcpProcess({ kbHome, tmpRoot, env = {} }) {
   return { child, request, notify, sendRaw, callTool, close, rawLines, getStderr: () => stderr };
 }
 
-describe('PA-036: Real stdio MCP server (11 core tools, battery registry, SEC-P1-06 remote wall)', () => {
+describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1-06 remote wall)', () => {
   let sandbox;
   let mcp;
   let staticPackDir;
@@ -170,10 +173,10 @@ describe('PA-036: Real stdio MCP server (11 core tools, battery registry, SEC-P1
     assert.deepEqual(ping.result, {});
   });
 
-  it('exposes exactly the 11 core KB tools with strict additionalProperties: false schemas', async () => {
+  it('exposes exactly the 14 core KB tools with strict additionalProperties: false schemas', async () => {
     const res = await mcp.request('tools/list');
     const tools = res.result.tools;
-    assert.equal(tools.length, 11);
+    assert.equal(tools.length, 14);
     const names = tools.map((t) => t.name);
     assert.deepEqual([...names].sort(), [...EXPECTED_TOOLS].sort());
     assert.deepEqual([...CORE_TOOL_NAMES].sort(), [...EXPECTED_TOOLS].sort());
@@ -305,7 +308,7 @@ describe('PA-036: Real stdio MCP server (11 core tools, battery registry, SEC-P1
     const searchAll = await mcp.callTool('kb_search', { text: 'alpha' });
     assert.equal(searchAll.isError, false);
     assert.equal(searchAll.data.entries.length, 1);
-    assert.equal(searchAll.data.entries[0].sourceId, 'static-docs');
+    assert.equal(searchAll.data.entries[0].id, 'static-docs/alpha');
     assert.doesNotMatch(JSON.stringify(searchAll.data), /ALPHA_BODY_PROSE_MARKER/);
 
     const sync = await mcp.callTool('kb_sync', {});
@@ -496,13 +499,13 @@ describe('PA-036: Real stdio MCP server (11 core tools, battery registry, SEC-P1
           if (init.method === 'DELETE' && url.includes('/v1/packs/mock-pack/entries/')) {
             const entryId = decodeURIComponent(url.split('/').pop());
             if (body.dryRun === true) {
-              const issued = serverWall.issue('remove', { entryId, reason: body.reason ?? null });
+              const issued = serverWall.issue('remove', { entryId, reasonCode: body.reasonCode ?? null });
               return new Response(
-                JSON.stringify({ dryRun: true, dryRunToken: issued.dryRunToken, preview: { reason: body.reason } }),
+                JSON.stringify({ dryRun: true, dryRunToken: issued.dryRunToken, preview: { reasonCode: body.reasonCode } }),
                 { status: 200, headers: { 'content-type': 'application/json' } }
               );
             }
-            serverWall.consume(body.dryRunToken, 'remove', { entryId, reason: body.reason ?? null });
+            serverWall.consume(body.dryRunToken, 'remove', { entryId, reasonCode: body.reasonCode ?? null });
             return new Response(
               JSON.stringify({ ok: true, entryId, tombstoned: true, activeSha: 'b'.repeat(64) }),
               { status: 200, headers: { 'content-type': 'application/json' } }
@@ -613,7 +616,7 @@ describe('PA-036: Real stdio MCP server (11 core tools, battery registry, SEC-P1
       required: true,
       preview: async () => {
         const res = await driver.removeEntry(removeArgs.entryId, { dryRun: true, reason: removeArgs.reason });
-        return { attachments: { driverDryRunToken: res.dryRunToken }, reason: removeArgs.reason };
+        return { attachments: { driverDryRunToken: res.dryRunToken }, reasonCode: 'withdrawn' };
       },
       commit: (att) => driver.removeEntry(removeArgs.entryId, { dryRunToken: att.driverDryRunToken, reason: removeArgs.reason }),
     });
@@ -646,6 +649,43 @@ describe('PA-036: Real stdio MCP server (11 core tools, battery registry, SEC-P1
     );
 
     assert.equal(calls.length, 4, 'only dry-run + confirmed save/remove should reach the remote endpoint');
+  });
+
+  it('emits valid MCP envelope by default and structuredContent only with KB_MCP_STRUCTURED_JSON / --structured-json', async () => {
+    const dispatcher = createCoreToolDispatcher({ home: sandbox.kbHome, useDaemon: false });
+    const defaultHandler = createRequestHandler({ dispatcher, version: '0.1.0', env: {}, log: () => {} });
+    await defaultHandler({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+    const defaultRes = await defaultHandler({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'kb_sources_list', arguments: {} },
+    });
+    const result = defaultRes.result;
+    assert.equal(result.structuredContent, undefined);
+    assert.ok(Array.isArray(result.content) && result.content.length >= 2);
+    const payloadText = result.content[0].text;
+    assert.equal(payloadText.includes('\n'), false);
+    const mirrored = JSON.parse(result.content[result.content.length - 1].text);
+    assert.equal(typeof mirrored._meta.bytes, 'number');
+    assert.equal(mirrored._meta.approxTokens, Math.ceil(mirrored._meta.bytes / 4));
+    assert.equal(result._meta.kb.bytes, mirrored._meta.bytes);
+
+    const structuredHandler = createRequestHandler({
+      dispatcher,
+      version: '0.1.0',
+      env: { KB_MCP_STRUCTURED_JSON: '1' },
+      log: () => {},
+    });
+    await structuredHandler({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+    const structuredRes = await structuredHandler({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'kb_sources_list', arguments: {} },
+    });
+    assert.ok(structuredRes.result.structuredContent);
+    assert.equal(structuredRes.result.structuredContent.counts.endpoints, 3);
   });
 
   it('supports Content-Length framing, rejects prototype keys and malformed JSON, and keeps stdout strictly JSON-RPC', async () => {
@@ -875,7 +915,7 @@ describe('PA-036: Real stdio MCP server (11 core tools, battery registry, SEC-P1
       assert.equal(blocked.sources[0].total, 0);
 
       // Normal search via daemon must clamp entry trust/effectiveTrust down to source.trust ('project')
-      const clamped = await dispatcher.dispatch('kb_search', { sourceId: 'downgraded-src' });
+      const clamped = await dispatcher.dispatch('kb_search', { sourceId: 'downgraded-src', fields: ['id', 'trust', 'effectiveTrust'] });
       assert.ok(clamped.entries.length > 0);
       assert.match(clamped.sources[0].via, /^daemon/);
       for (const entry of clamped.entries) {

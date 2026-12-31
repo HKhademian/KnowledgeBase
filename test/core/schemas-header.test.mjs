@@ -63,7 +63,6 @@ const VALID_SAMPLES = {
     title: 'Core Knowledge Pack',
     version: '1.0.0',
     trust: 'official',
-    description: 'Canonical domain-agnostic knowledge pack',
     entryCount: 42,
     updatedAt: VALID_ISO,
     maintainers: ['maintainer@example.invalid'],
@@ -76,7 +75,6 @@ const VALID_SAMPLES = {
     tags: ['intro', 'microkernel'],
     phrases: ['getting started', 'local first'],
     updatedAt: VALID_ISO,
-    summary: 'Quick overview',
     status: 'active',
   },
   repoEdge: {
@@ -90,7 +88,7 @@ const VALID_SAMPLES = {
   },
   tombstone: {
     id: 'core-pack/old-doc',
-    reason: 'Superseded by new guide',
+    reasonCode: 'superseded',
     deletedAt: VALID_ISO,
     emitterPackId: 'core-pack',
     replacedBy: 'core-pack/getting-started',
@@ -101,10 +99,9 @@ const VALID_SAMPLES = {
     path: 'entries/getting-started.md',
     title: 'Getting Started',
     category: 'guide',
-    tags: ['intro'],
-    phrases: ['getting started'],
     updatedAt: VALID_ISO,
     sha256: VALID_SHA256,
+    byteLength: 128,
   },
   indexCategory: {
     category: 'guide',
@@ -126,7 +123,6 @@ const VALID_SAMPLES = {
     catalogId: 'default-catalog',
     title: 'Default Catalog',
     updatedAt: VALID_ISO,
-    description: 'Federated pack catalog',
     trust: 'official',
     repos: [
       {
@@ -208,12 +204,13 @@ test('TC-P1-01: all 11 canonical schemas enforce additionalProperties: false and
     assert.ok(Array.isArray(res.errors) && res.errors.length > 0);
   }
 
-  // INDEX_PHRASE_SCHEMA allows rows omitting optional count
+  // INDEX_PHRASE_SCHEMA requires count === ids length at lint time and valid non-negative count
   const phraseNoCount = {
     phrase: 'static git kb pack',
     ids: ['kb-docs/decisions/0001-catalog-naming'],
   };
-  assert.equal(validateSchema('indexPhrase', phraseNoCount).ok, true);
+  assert.equal(validateSchema('indexPhrase', phraseNoCount).ok, false);
+  assert.equal(validateSchema('indexPhrase', { ...phraseNoCount, count: 1 }).ok, true);
   assert.equal(validateSchema('indexPhrase', { ...phraseNoCount, count: -1 }).ok, false);
 
   // Multi-segment entry IDs are allowed; traversal and malformed IDs are rejected everywhere
@@ -242,15 +239,30 @@ test('TC-P1-01: all 11 canonical schemas enforce additionalProperties: false and
   // INDEX_ENTRY_SCHEMA.properties.path rejects absolute, backslash, double-slash, trailing slash, and ./.. segments
   assert.equal(validateSchema('indexEntry', { ...VALID_SAMPLES.indexEntry, path: 'README.md' }).ok, true);
   assert.equal(
-    validateSchema('indexEntry', {
-      ...VALID_SAMPLES.indexEntry,
-      path: 'decisions/0001-catalog-naming.md',
+    validateSchema('header', {
+      ...VALID_SAMPLES.header,
       aliases: ['catalog-naming', 'adr-0001'],
     }).ok,
     true
   );
   assert.equal(
-    validateSchema('indexEntry', { ...VALID_SAMPLES.indexEntry, aliases: 'not-an-array' }).ok,
+    validateSchema('indexEntry', { ...VALID_SAMPLES.indexEntry, aliases: ['x'] }).ok,
+    false
+  );
+  assert.equal(
+    validateSchema('header', { ...VALID_SAMPLES.header, title: 'x'.repeat(121) }).ok,
+    false
+  );
+  assert.equal(
+    validateSchema('header', { ...VALID_SAMPLES.header, phrases: Array(9).fill('p') }).ok,
+    false
+  );
+  assert.equal(
+    validateSchema('header', { ...VALID_SAMPLES.header, phrases: ['x'.repeat(65)] }).ok,
+    false
+  );
+  assert.equal(
+    validateSchema('tombstone', { ...VALID_SAMPLES.tombstone, reasonCode: 'superseded', replacedBy: undefined }).ok,
     false
   );
   for (const badPath of [
@@ -386,7 +398,6 @@ test('TC-P1-01: header.mjs parses, serializes, escapes -->, enforces 4096 UTF-8 
   const headerWithCloseSeq = {
     ...VALID_SAMPLES.header,
     title: 'Arrows a --> b and ---> c -->--> d',
-    summary: 'Contains literal --> inside JSON string',
   };
   const body = '# Heading\n\nBody content with --> in prose.\n';
 
@@ -422,13 +433,13 @@ test('TC-P1-01: header.mjs parses, serializes, escapes -->, enforces 4096 UTF-8 
     phrases: [],
     updatedAt: VALID_ISO,
   };
-  // Fill with valid <=256-char phrases to land exactly on 4096 bytes
-  const fillerPhrases = Array.from({ length: 18 }, (_, i) => `p${String(i).padStart(2, '0')}-${'a'.repeat(200)}`);
-  const probeLine = serializeLine1Header({ ...baseHeader, phrases: [...fillerPhrases, 'x'] }).split('\n')[0];
+  // Fill with valid <=256-char aliases to land exactly on 4096 bytes
+  const fillerAliases = Array.from({ length: 18 }, (_, i) => `p${String(i).padStart(2, '0')}-${'a'.repeat(200)}`);
+  const probeLine = serializeLine1Header({ ...baseHeader, aliases: [...fillerAliases, 'x'] }).split('\n')[0];
   const remainingBytes = LINE1_HEADER_MAX_BYTES - (Buffer.byteLength(probeLine, 'utf8') - 1);
   assert.ok(remainingBytes > 1 && remainingBytes <= 256, `Unexpected remaining bytes: ${remainingBytes}`);
 
-  const header4096 = { ...baseHeader, phrases: [...fillerPhrases, 'a'.repeat(remainingBytes)] };
+  const header4096 = { ...baseHeader, aliases: [...fillerAliases, 'a'.repeat(remainingBytes)] };
   const exact4096Doc = serializeLine1Header(header4096);
   const exact4096Line1 = exact4096Doc.split('\n')[0];
   assert.equal(Buffer.byteLength(exact4096Line1, 'utf8'), 4096);
@@ -436,7 +447,7 @@ test('TC-P1-01: header.mjs parses, serializes, escapes -->, enforces 4096 UTF-8 
   assert.equal(parsed4096.byteLength, 4096);
 
   // 4097 bytes MUST fail on both serialize and parse
-  const header4097 = { ...baseHeader, phrases: [...fillerPhrases, 'a'.repeat(remainingBytes + 1)] };
+  const header4097 = { ...baseHeader, aliases: [...fillerAliases, 'a'.repeat(remainingBytes + 1)] };
   assert.throws(
     () => serializeLine1Header(header4097),
     (err) => err instanceof HeaderValidationError && err.code === 'KB_HEADER_TOO_LARGE'
@@ -450,14 +461,15 @@ test('TC-P1-01: header.mjs parses, serializes, escapes -->, enforces 4096 UTF-8 
 
   // Multi-byte UTF-8 byte counting (NOT .length character count!):
   // Each '€' is 1 UTF-16 code unit (1 char) but 3 UTF-8 bytes.
-  // 15 phrases x 100 '€' chars => ~1700 JS chars (< 4096), but > 4600 UTF-8 bytes (> 4096)!
-  const multiBytePhrases = Array.from({ length: 15 }, () => '€'.repeat(100));
+  // 15 aliases x 100 '€' chars => ~1700 JS chars (< 4096), but > 4600 UTF-8 bytes (> 4096)!
+  const multiByteAliases = Array.from({ length: 15 }, () => '€'.repeat(100));
   const multiByteHeader = {
     id: 'core-pack/utf8-bytes',
     title: 'UTF-8 Byte Count',
     category: 'spec',
     tags: ['utf8'],
-    phrases: multiBytePhrases,
+    phrases: [],
+    aliases: multiByteAliases,
     updatedAt: VALID_ISO,
   };
   const multiByteLine1 = `<!-- kb: ${JSON.stringify(multiByteHeader)} -->`;

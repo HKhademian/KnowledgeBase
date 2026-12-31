@@ -190,8 +190,8 @@ export function wrapUntrustedEntry(entry, opts = {}) {
   if (baseMeta.sha256 !== undefined) {
     meta.sha256 = sanitizeMetaValue(baseMeta.sha256, neutralizeOpts, state);
   }
-  if (baseMeta.summary !== undefined) {
-    meta.summary = sanitizeMetaValue(baseMeta.summary, neutralizeOpts, state);
+  if (baseMeta.byteLength !== undefined) {
+    meta.byteLength = sanitizeMetaValue(baseMeta.byteLength, neutralizeOpts, state);
   }
   if (baseMeta.status !== undefined) {
     meta.status = sanitizeMetaValue(baseMeta.status, neutralizeOpts, state);

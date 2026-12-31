@@ -14,6 +14,8 @@
   "scripts": {
     "test": "node --test",
     "check:collisions": "node scripts/check-collisions.mjs",
-    "check:zero-leak": "node scripts/check-zero-leak.mjs"
+    "check:zero-leak": "node scripts/check-zero-leak.mjs",
+    "check:prose-in-json": "node scripts/check-prose-in-json.mjs",
+    "check:cost-budget": "node scripts/check-cost-budget.mjs"
   }
 }
