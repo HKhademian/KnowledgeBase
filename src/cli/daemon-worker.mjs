@@ -8,10 +8,22 @@ import { startDaemonServer } from '../daemon/server.mjs';
  * and the RAM-only secret vault resident, auto-exits after the idle timeout, and never writes
  * anything to stdout.
  */
-export async function runDaemonWorker({ kbHome, tmpRoot, env = process.env, log = null }) {
+export async function runDaemonWorker({ kbHome, tmpRoot, env = process.env, instance, idleTimeout, cwd, log = null }) {
   const emit = typeof log === 'function' ? log : (entry) => process.stderr.write(`${JSON.stringify(entry)}\n`);
-  const server = await startDaemonServer({ kbHome, tmpRoot, env });
-  emit({ event: 'daemon.started', pid: process.pid, transport: server.paths.transport });
+  const server = await startDaemonServer({
+    kbHome,
+    tmpRoot,
+    env,
+    instance,
+    ...(idleTimeout !== undefined ? { idleTimeout } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+  });
+  emit({
+    event: 'daemon.started',
+    pid: process.pid,
+    instance: server.paths.instance,
+    transport: server.paths.transport,
+  });
 
   let shuttingDown = false;
   const shutdown = async (reason) => {
@@ -41,6 +53,12 @@ function parseWorkerArgv(argv) {
     } else if (token === '--tmp-root' && argv[i + 1] !== undefined) {
       out.tmpRoot = argv[i + 1];
       i += 1;
+    } else if (token === '--instance' && argv[i + 1] !== undefined) {
+      out.instance = argv[i + 1];
+      i += 1;
+    } else if (token === '--idle-timeout' && argv[i + 1] !== undefined) {
+      out.idleTimeout = argv[i + 1];
+      i += 1;
     } else {
       throw new Error(`Unknown daemon worker argument: ${token}`);
     }
@@ -59,8 +77,13 @@ const isMain = (() => {
 if (isMain) {
   const args = parseWorkerArgv(process.argv.slice(2));
   const kbHome = resolveKbHome({ home: args.home, env: process.env });
-  runDaemonWorker({ kbHome, tmpRoot: args.tmpRoot }).catch((err) => {
+  runDaemonWorker({
+    kbHome,
+    tmpRoot: args.tmpRoot,
+    instance: args.instance,
+    idleTimeout: args.idleTimeout,
+  }).catch((err) => {
     process.stderr.write(`${JSON.stringify({ event: 'daemon.error', code: err?.code ?? 'KB_DAEMON_ERROR', message: String(err?.message ?? err) })}\n`);
-    process.exit(1);
+    process.exit(err?.code === 'E_INVALID_INSTANCE' || err?.code === 'E_ALREADY_RUNNING' ? 2 : 1);
   });
 }

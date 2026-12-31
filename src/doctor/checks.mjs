@@ -4,18 +4,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
+  DAEMON_IDLE_TIMEOUT_MS,
   DAEMON_IPC_METHODS,
   POLLER_OFFLINE_TIMEOUT_MS,
   POSIX_SUN_PATH_MAX_BYTES,
   RELEASE_POINTER_FILE,
   RELEASE_POINTER_SCHEMA,
   daemonPaths,
+  parseIdleTimeout,
   resolveAuth,
+  resolveInstanceDir,
   resolveKbHome,
+  validateInstanceName,
 } from '../core/constants.mjs';
 import { assertUtf8LfNoBom, parseJsonl } from '../core/jsonl.mjs';
 import { validateSchema } from '../core/schemas.mjs';
-import { readEndpoints, readSources } from '../config/registries.mjs';
+import {
+  bindingsFilePath,
+  readBindings,
+  readDaemonConfig,
+  readDaemonMetadata,
+  readEndpoints,
+  readSources,
+} from '../config/registries.mjs';
 import { buildHardenedGitArgs } from '../security/git-runner.mjs';
 import { resolveCaBundle, verifyCaBundleFile } from '../bootstrap/ca-trust.mjs';
 import { createKeychainManager, detectVaultBackend } from '../bootstrap/keychain.mjs';
@@ -87,6 +98,92 @@ function lstatNoSymlink(targetPath, label, { allowMissing = true } = {}) {
       reason: `Unable to inspect ${label}: ${err.message}`,
     };
   }
+}
+
+function collectDoctorInstances(opts, kbHome) {
+  if (opts.instance !== undefined && opts.instance !== null) {
+    try {
+      return [validateInstanceName(opts.instance)];
+    } catch {
+      return null;
+    }
+  }
+  if (opts.all === true) {
+    const names = ['default'];
+    const instancesRoot = path.join(kbHome, 'instances');
+    try {
+      const rootStat = fs.lstatSync(instancesRoot);
+      if (!rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+        for (const entry of fs.readdirSync(instancesRoot, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          if (entry.name === 'default') continue;
+          try {
+            validateInstanceName(entry.name);
+            names.push(entry.name);
+          } catch {
+            // Ignore non-instance directories during --all discovery.
+          }
+        }
+      }
+    } catch {
+      // Missing instances/ simply means only the default instance is present.
+    }
+    return names;
+  }
+  return ['default'];
+}
+
+function scannedBindingsWarnings(opts, kbHome, platform, expectedUid) {
+  const warnings = [];
+  const bindingsPath = bindingsFilePath({ ...opts, home: kbHome });
+  let stat = null;
+  try {
+    stat = fs.lstatSync(bindingsPath);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      return { warnings, error: `Unable to inspect bindings.jsonl: ${err.message}` };
+    }
+  }
+  if (stat !== null) {
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return { warnings, error: 'bindings.jsonl must be a regular file, not a symlink' };
+    }
+    if (platform !== 'win32') {
+      if (expectedUid !== null && stat.uid !== expectedUid) {
+        return { warnings, error: 'bindings.jsonl UID mismatch' };
+      }
+      const perms = stat.mode & 0o777;
+      if (perms !== 0o600) {
+        return {
+          warnings,
+          error: `bindings.jsonl permissions ${perms.toString(8).padStart(4, '0')} must be 0600`,
+        };
+      }
+    }
+    let rows;
+    try {
+      rows = readBindings({ ...opts, home: kbHome });
+    } catch (err) {
+      return { warnings, error: `bindings.jsonl validation failed: ${err.message}` };
+    }
+    for (const row of rows) {
+      if (platform === 'win32') continue;
+      const dirPath = path.resolve(row.dir);
+      try {
+        const dStat = fs.lstatSync(dirPath);
+        if (dStat.isSymbolicLink() || !dStat.isDirectory()) {
+          warnings.push(`bound directory skipped (${row.dir})`);
+        }
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          warnings.push(`bound directory does not exist (${row.dir})`);
+        } else {
+          return { warnings, error: `Unable to inspect bound directory ${row.dir}: ${err.message}` };
+        }
+      }
+    }
+  }
+  return { warnings, error: null };
 }
 
 function validateKbHomePath(opts) {
@@ -837,7 +934,8 @@ export async function checkDoc06CaTrust(opts = {}) {
   }
 }
 
-// DOC-07: <kbHome>/sources.jsonl & <kbHome>/endpoints.jsonl strict JSON Schema validation
+// DOC-07: per-instance sources/endpoints/daemon.config.jsonl & bindings.jsonl lstat + schema
+// validation (including skip + WARN for nonexistent bound directories).
 export async function checkDoc07RegistrySchemas(opts = {}) {
   const id = 'DOC-07';
   const name = 'sources.jsonl & endpoints.jsonl strict JSON Schema validation';
@@ -852,76 +950,221 @@ export async function checkDoc07RegistrySchemas(opts = {}) {
     );
   }
   const kbHome = homeCheck.resolved;
-  const sourcesPath = path.resolve(kbHome, 'sources.jsonl');
-  const endpointsPath = path.resolve(kbHome, 'endpoints.jsonl');
   const platform = opts.platform ?? process.platform;
-
-  for (const [label, filePath] of [
-    ['sources.jsonl', sourcesPath],
-    ['endpoints.jsonl', endpointsPath],
-  ]) {
-    try {
-      const stat = fs.lstatSync(filePath);
-      if (stat.isSymbolicLink() || !stat.isFile()) {
-        return makeCheckResult(
-          id,
-          name,
-          'fail',
-          `${label} must be a regular file, not a symlink`,
-          `Replace ${label} with a regular UTF-8 LF-only JSONL file`
-        );
-      }
-      if (platform !== 'win32') {
-        const perms = stat.mode & 0o777;
-        if (perms !== 0o600) {
-          return makeCheckResult(
-            id,
-            name,
-            'fail',
-            `${label} permissions ${perms.toString(8).padStart(4, '0')} must be 0600`,
-            `Run chmod 0600 on <kbHome>/${label}`
-          );
-        }
-      }
-      // Also validate strict UTF-8 / LF / no-BOM parsing
-      parseJsonl(fs.readFileSync(filePath));
-    } catch (err) {
-      if (err && err.code !== 'ENOENT') {
-        return makeCheckResult(
-          id,
-          name,
-          'fail',
-          `${label} validation failed: ${err.message}`,
-          `Fix syntax, line endings, or schema violations in ${label} (additionalProperties: false, no secrets)`
-        );
-      }
-    }
-  }
-
-  try {
-    const sources = readSources(opts);
-    const endpoints = readEndpoints(opts);
-    return makeCheckResult(
-      id,
-      name,
-      'pass',
-      `Validated ${sources.length} source(s) and ${endpoints.length} endpoint(s) against strict JSON Schemas`
-    );
-  } catch (err) {
+  const expectedUid =
+    opts.uid !== undefined
+      ? opts.uid
+      : typeof process.getuid === 'function'
+        ? process.getuid()
+        : null;
+  const instances = collectDoctorInstances(opts, kbHome);
+  if (instances === null) {
     return makeCheckResult(
       id,
       name,
       'fail',
-      `Registry schema validation failed: ${err.message}`,
-      'Ensure sources.jsonl and endpoints.jsonl conform strictly to schemas with opaque authRef only'
+      `Invalid instance selection '${String(opts.instance)}'`,
+      'Use a valid lowercase slug matching ^[a-z0-9][a-z0-9_-]{0,31}$'
     );
   }
+  const warnings = [];
+  let sourceCount = 0;
+  let endpointCount = 0;
+
+  for (const instance of instances) {
+    const instanceInfo = resolveInstanceDir({ ...opts, home: kbHome, instance });
+    for (const [label, filePath] of [
+      ['sources.jsonl', instanceInfo.sourcesFile],
+      ['endpoints.jsonl', instanceInfo.endpointsFile],
+    ]) {
+      try {
+        const stat = fs.lstatSync(filePath);
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+          return makeCheckResult(
+            id,
+            name,
+            'fail',
+            `${label} (${instance}) must be a regular file, not a symlink`,
+            `Replace ${label} with a regular UTF-8 LF-only JSONL file`
+          );
+        }
+        if (platform !== 'win32') {
+          if (expectedUid !== null && stat.uid !== expectedUid) {
+            return makeCheckResult(
+              id,
+              name,
+              'fail',
+              `${label} (${instance}) UID mismatch`,
+              `Restore ownership of ${label} to the current user`
+            );
+          }
+          const perms = stat.mode & 0o777;
+          if (perms !== 0o600) {
+            return makeCheckResult(
+              id,
+              name,
+              'fail',
+              `${label} permissions ${perms.toString(8).padStart(4, '0')} must be 0600`,
+              `Run chmod 0600 on ${filePath}`
+            );
+          }
+        }
+        parseJsonl(fs.readFileSync(filePath));
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') {
+          return makeCheckResult(
+            id,
+            name,
+            'fail',
+            `${label} validation failed: ${err.message}`,
+            `Fix syntax, line endings, or schema violations in ${label} (additionalProperties: false, no secrets)`
+          );
+        }
+      }
+    }
+
+    try {
+      const registryOpts = { ...opts, home: kbHome, instance };
+      const sources = readSources(registryOpts);
+      const endpoints = readEndpoints(registryOpts);
+      sourceCount += sources.length;
+      endpointCount += endpoints.length;
+
+      // Per-instance daemon.config.jsonl lstat hardening + schema validation.
+      const configPath = instanceInfo.configFile;
+      let configStat = null;
+      try {
+        configStat = fs.lstatSync(configPath);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err;
+      }
+      if (configStat !== null) {
+        if (configStat.isSymbolicLink() || !configStat.isFile()) {
+          return makeCheckResult(
+            id,
+            name,
+            'fail',
+            `daemon.config.jsonl (${instance}) must be a regular file, not a symlink`,
+            'Remove the daemon.config.jsonl symlink and recreate a 0600 regular JSONL file'
+          );
+        }
+        if (platform !== 'win32') {
+          if (expectedUid !== null && configStat.uid !== expectedUid) {
+            return makeCheckResult(
+              id,
+              name,
+              'fail',
+              `daemon.config.jsonl (${instance}) UID mismatch`,
+              'Restore ownership of daemon.config.jsonl to the current user'
+            );
+          }
+          const perms = configStat.mode & 0o777;
+          if (perms !== 0o600) {
+            return makeCheckResult(
+              id,
+              name,
+              'fail',
+              `daemon.config.jsonl permissions ${perms.toString(8).padStart(4, '0')} must be 0600`,
+              'Run chmod 0600 on daemon.config.jsonl'
+            );
+          }
+        }
+        const config = readDaemonConfig(registryOpts);
+        if (config && typeof config.idleTimeout === 'string') {
+          parseIdleTimeout(config.idleTimeout);
+        }
+      }
+    } catch (err) {
+      return makeCheckResult(
+        id,
+        name,
+        'fail',
+        `Registry schema validation failed: ${err.message}`,
+        'Ensure sources.jsonl and endpoints.jsonl conform strictly to schemas with opaque authRef only'
+      );
+    }
+  }
+
+  const bindingCheck = scannedBindingsWarnings(opts, kbHome, platform, expectedUid);
+  if (bindingCheck.error) {
+    return makeCheckResult(
+      id,
+      name,
+      'fail',
+      `bindings.jsonl lstat/schema validation failed: ${bindingCheck.error}`,
+      'Replace bindings.jsonl with a 0600 current-user regular JSONL file'
+    );
+  }
+  warnings.push(...bindingCheck.warnings);
+
+  if (warnings.length > 0) {
+    return makeCheckResult(
+      id,
+      name,
+      'warn',
+      `Validated ${sourceCount} source(s) and ${endpointCount} endpoint(s) across ${instances.length} instance(s); WARN: ${warnings.join('; ')}`,
+      'Remove or repair nonexistent/symlink directory bindings in bindings.jsonl'
+    );
+  }
+  return makeCheckResult(
+    id,
+    name,
+    'pass',
+    `Validated ${sourceCount} source(s) and ${endpointCount} endpoint(s) against strict JSON Schemas`
+  );
 }
 
 // DOC-08: kb-daemon IPC path & daemonToken check
 export async function checkDoc08DaemonIpc(opts = {}) {
   const id = 'DOC-08';
   const name = 'kb-daemon IPC path security & daemonToken check';
+  if (opts.all === true && (opts.instance === undefined || opts.instance === null)) {
+    const homeCheck = validateKbHomePath(opts);
+    if (!homeCheck.ok) {
+      return makeCheckResult(
+        id,
+        name,
+        'fail',
+        `Invalid kbHome path: ${homeCheck.reason}`,
+        'Replace any kbHome symlink (including broken symlinks) with a real 0700 directory'
+      );
+    }
+    const instances = collectDoctorInstances({ ...opts, all: true }, homeCheck.resolved);
+    const results = [];
+    for (const instance of instances) {
+      results.push(
+        await checkDoc08DaemonIpc({ ...opts, all: false, instance })
+      );
+    }
+    const failed = results.filter((r) => r.status === 'fail');
+    if (failed.length > 0) {
+      return makeCheckResult(
+        id,
+        name,
+        'fail',
+        failed.map((r) => r.detail).join('; '),
+        failed[0].remediation
+      );
+    }
+    const warned = results.filter((r) => r.status === 'warn');
+    if (warned.length > 0) {
+      return makeCheckResult(
+        id,
+        name,
+        'warn',
+        warned.map((r) => r.detail).join('; '),
+        warned[0].remediation
+      );
+    }
+    return makeCheckResult(
+      id,
+      name,
+      'pass',
+      `Verified daemon IPC across ${instances.length} instance(s): ${results
+        .map((r) => r.detail)
+        .join('; ')}`
+    );
+  }
   const platform = opts.platform ?? process.platform;
   const expectedUid =
     opts.uid !== undefined
@@ -939,14 +1182,19 @@ export async function checkDoc08DaemonIpc(opts = {}) {
       uid: opts.uid,
       tmpRoot: opts.tmpRoot,
       username: opts.username,
+      instance: opts.instance,
     });
   } catch (err) {
     return makeCheckResult(
       id,
       name,
       'fail',
-      `Invalid daemon IPC path configuration: ${err.message}`,
-      `Ensure POSIX socket path is <= ${POSIX_SUN_PATH_MAX_BYTES} bytes and uid/tmpRoot are valid`
+      err?.code === 'E_INVALID_INSTANCE'
+        ? `Invalid instance selection: ${err.message}`
+        : `Invalid daemon IPC path configuration: ${err.message}`,
+      err?.code === 'E_INVALID_INSTANCE'
+        ? 'Use a valid lowercase instance slug matching ^[a-z0-9][a-z0-9_-]{0,31}$'
+        : `Ensure POSIX socket path is <= ${POSIX_SUN_PATH_MAX_BYTES} bytes and uid/tmpRoot are valid`
     );
   }
 
@@ -960,6 +1208,7 @@ export async function checkDoc08DaemonIpc(opts = {}) {
       'Replace any kbHome symlink (including broken symlinks) with a real 0700 directory'
     );
   }
+  const kbHome = homeCheck.resolved;
 
   let socketPresent = false;
   let pidPresent = false;
@@ -972,7 +1221,7 @@ export async function checkDoc08DaemonIpc(opts = {}) {
         name,
         'fail',
         `Unix socket path length (${sockBytes} B) exceeds ${POSIX_SUN_PATH_MAX_BYTES} B sun_path limit`,
-        'Use a shorter tmpRoot (default /tmp) so /tmp/kb-<uid>/d.sock stays <= 104 bytes'
+        'Use a shorter tmpRoot (default /tmp) so /tmp/kb-<uid>/<hash12>.sock stays <= 104 bytes'
       );
     }
 
@@ -1187,6 +1436,42 @@ export async function checkDoc08DaemonIpc(opts = {}) {
     );
   }
 
+  let ttlWarn = false;
+  const ttlNotes = [];
+  try {
+    const instance = paths.instance;
+    const registryOpts = { ...opts, home: kbHome, instance };
+    const config = readDaemonConfig(registryOpts);
+    let configuredIdleTimeoutMs = DAEMON_IDLE_TIMEOUT_MS;
+    if (config && typeof config.idleTimeout === 'string') {
+      const parsed = parseIdleTimeout(config.idleTimeout);
+      configuredIdleTimeoutMs = parsed.idleTimeoutMs;
+      if (parsed.disabled) {
+        ttlWarn = true;
+        ttlNotes.push('WARN: configured idle timeout is explicitly disabled (0/never)');
+      }
+    }
+    const metadata = readDaemonMetadata(registryOpts);
+    if (metadata) {
+      if (metadata.idleTimeoutMs === null) {
+        ttlWarn = true;
+        ttlNotes.push('WARN: running daemon idle timeout is disabled (0/never)');
+      } else if (configuredIdleTimeoutMs !== null && metadata.idleTimeoutMs !== configuredIdleTimeoutMs) {
+        ttlNotes.push(
+          `INFO: configured idle timeout ${configuredIdleTimeoutMs} ms differs from running daemon.json ${metadata.idleTimeoutMs} ms (TTL is frozen at start)`
+        );
+      }
+    }
+  } catch (err) {
+    return makeCheckResult(
+      id,
+      name,
+      'fail',
+      `daemon TTL/config lstat validation failed: ${err.message}`,
+      'Ensure daemon.config.jsonl and daemon.json are 0600 current-user non-symlink JSONL files'
+    );
+  }
+
   if (typeof opts.daemonPing === 'function') {
     try {
       const pingRes = await opts.daemonPing({ paths, token: tokenValue });
@@ -1215,11 +1500,21 @@ export async function checkDoc08DaemonIpc(opts = {}) {
       ? `Unix socket <= ${POSIX_SUN_PATH_MAX_BYTES} B (${Buffer.byteLength(paths.socketPath, 'utf8')} B)`
       : `Windows Named Pipe (${paths.pipePath})`;
 
+  const baseDetail = `${sockInfo} verified; daemonToken ${tokenPresent ? 'present (0600)' : 'not yet initialized'}`;
+  if (ttlWarn) {
+    return makeCheckResult(
+      id,
+      name,
+      'warn',
+      `${baseDetail}; ${ttlNotes.join('; ')}`,
+      'Explicit 0/never idle timeout disables daemon auto-exit; prefer a bounded duration such as 60m'
+    );
+  }
   return makeCheckResult(
     id,
     name,
     'pass',
-    `${sockInfo} verified; daemonToken ${tokenPresent ? 'present (0600)' : 'not yet initialized'}`
+    ttlNotes.length > 0 ? `${baseDetail}; ${ttlNotes.join('; ')}` : baseDetail
   );
 }
 
@@ -1227,6 +1522,49 @@ export async function checkDoc08DaemonIpc(opts = {}) {
 export async function checkDoc09MirrorContainment(opts = {}) {
   const id = 'DOC-09';
   const name = 'Mirror cache containment & permissions';
+  if (opts.all === true && (opts.instance === undefined || opts.instance === null)) {
+    const homeCheckAll = validateKbHomePath(opts);
+    if (!homeCheckAll.ok) {
+      return makeCheckResult(
+        id,
+        name,
+        'fail',
+        `Invalid kbHome path: ${homeCheckAll.reason}`,
+        'Replace any kbHome symlink (including broken symlinks) with a real 0700 directory'
+      );
+    }
+    const instances = collectDoctorInstances({ ...opts, all: true }, homeCheckAll.resolved);
+    const results = [];
+    for (const instance of instances) {
+      results.push(await checkDoc09MirrorContainment({ ...opts, all: false, instance }));
+    }
+    const failed = results.filter((r) => r.status === 'fail');
+    if (failed.length > 0) {
+      return makeCheckResult(
+        id,
+        name,
+        'fail',
+        failed.map((r) => r.detail).join('; '),
+        failed[0].remediation
+      );
+    }
+    const warned = results.filter((r) => r.status === 'warn');
+    if (warned.length > 0) {
+      return makeCheckResult(
+        id,
+        name,
+        'warn',
+        warned.map((r) => r.detail).join('; '),
+        warned[0].remediation
+      );
+    }
+    return makeCheckResult(
+      id,
+      name,
+      'pass',
+      `Verified mirror containment across ${instances.length} instance(s)`
+    );
+  }
   const platform = opts.platform ?? process.platform;
 
   const homeCheck = validateKbHomePath(opts);
@@ -1240,7 +1578,8 @@ export async function checkDoc09MirrorContainment(opts = {}) {
     );
   }
   const kbHome = homeCheck.resolved;
-  const cachePath = path.resolve(kbHome, 'cache');
+  const mirrorInstanceInfo = resolveInstanceDir({ ...opts, home: kbHome });
+  const cachePath = path.dirname(mirrorInstanceInfo.mirrorsRoot);
   const cacheCheck = lstatNoSymlink(cachePath, '<kbHome>/cache');
   if (!cacheCheck.ok) {
     return makeCheckResult(
@@ -1261,7 +1600,7 @@ export async function checkDoc09MirrorContainment(opts = {}) {
     );
   }
 
-  const mirrorsRoot = path.resolve(cachePath, 'mirrors');
+  const mirrorsRoot = mirrorInstanceInfo.mirrorsRoot;
   const rootCheck = lstatNoSymlink(mirrorsRoot, '<kbHome>/cache/mirrors');
   if (!rootCheck.ok) {
     return makeCheckResult(
@@ -1740,8 +2079,10 @@ export async function checkDoc10ReleaseIntegrity(opts = {}) {
   );
 }
 
-// DOC-11: Host-exact MCP configuration wiring parity
+// DOC-11: Host-exact MCP configuration wiring parity, verified independently per instance server
+// name (for example `kb` for default and `kb-<instance>` for named instances).
 export async function checkDoc11McpWiring(opts = {}) {
+  // Each configured instance server entry is verified independently below.
   const id = 'DOC-11';
   const name = 'Host-exact MCP configuration wiring parity';
   const targets = Array.isArray(opts.mcpTargets) ? opts.mcpTargets : [];
@@ -1756,11 +2097,51 @@ export async function checkDoc11McpWiring(opts = {}) {
   }
 
   const failures = [];
+  const seenByInstance = new Map();
+  const seenByServerName = new Map();
   for (let i = 0; i < targets.length; i += 1) {
     const t = targets[i];
-    const res = verifyMcpConfigParity(t.format, t.spec, t);
+    let instance = null;
+    if (t.instance !== undefined && t.instance !== null) {
+      try {
+        instance = validateInstanceName(t.instance);
+      } catch (err) {
+        failures.push(`${t.format}(instance=${String(t.instance)}): ${err.code}`);
+        continue;
+      }
+    }
+    const expectedServerName =
+      t.serverName ??
+      (instance && instance !== 'default' ? `kb-${instance}` : t.spec?.name);
+    const spec = {
+      ...(t.spec ?? {}),
+      ...(expectedServerName ? { name: expectedServerName } : {}),
+      ...(instance ? { instance } : {}),
+    };
+    if (instance && expectedServerName && t.serverName === undefined) {
+      if (expectedServerName !== spec.name) {
+        failures.push(`${t.format}(instance=${instance}): serverName_mismatch`);
+        continue;
+      }
+    }
+    const label = spec.name ?? `instance:${instance ?? 'default'}`;
+    if (instance) {
+      const prior = seenByInstance.get(instance);
+      if (prior !== undefined && prior !== label) {
+        failures.push(`${t.format}(${label}): duplicate_instance_wiring`);
+        continue;
+      }
+      seenByInstance.set(instance, label);
+    }
+    const nameOwner = seenByServerName.get(label);
+    if (nameOwner !== undefined && nameOwner !== (instance ?? 'default')) {
+      failures.push(`${t.format}(${label}): server_name_overwrites_instance_${nameOwner}`);
+      continue;
+    }
+    seenByServerName.set(label, instance ?? 'default');
+    const res = verifyMcpConfigParity(t.format, spec, { ...t, spec });
     if (!res.ok) {
-      failures.push(`${t.format}(${t.spec?.name ?? i}): ${res.reason}`);
+      failures.push(`${t.format}(${label}): ${res.reason}`);
     }
   }
 
@@ -1770,7 +2151,7 @@ export async function checkDoc11McpWiring(opts = {}) {
       name,
       'fail',
       `MCP host config parity failed: ${failures.join('; ')}`,
-      'Re-run host MCP config writer (`kb bootstrap --mcp`) to restore exact secret-free host wiring'
+      'Re-run host MCP config writer (`kb bootstrap --host <format>`) to restore exact secret-free per-instance host wiring'
     );
   }
 
@@ -1778,7 +2159,7 @@ export async function checkDoc11McpWiring(opts = {}) {
     id,
     name,
     'pass',
-    `Verified host-exact MCP configuration parity across ${targets.length} target(s)`
+    `Verified host-exact MCP configuration parity across ${targets.length} target(s) and ${new Set(targets.map((t) => t.instance ?? 'default')).size} instance(s)`
   );
 }
 

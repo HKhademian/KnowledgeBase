@@ -420,8 +420,14 @@ export async function seedSkeletonPack(bareDir, { packId, title }) {
 }
 
 export function createCoreToolDispatcher(opts = {}) {
-  const homeOpts = Object.freeze({ home: opts.home, env: opts.env, homedir: opts.homedir });
+  const homeOpts = Object.freeze({
+    home: opts.home,
+    env: opts.env,
+    homedir: opts.homedir,
+    ...(opts.instance !== undefined ? { instance: opts.instance } : {}),
+  });
   const kbHome = kbHomeOf(opts);
+  const instance = opts.instance ?? 'default';
   const wall =
     opts.wall ??
     new TokenWall({ store: opts.tokenStore ?? undefined, defaultTtlMs: opts.dryRunTtlMs });
@@ -989,6 +995,7 @@ export function createCoreToolDispatcher(opts = {}) {
 
   return Object.freeze({
     kbHome,
+    instance,
     wall,
     dispatch,
     readEntryRaw,

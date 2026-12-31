@@ -67,6 +67,7 @@ export function homeOptions(opts = {}) {
     env: opts.env,
     homedir: opts.homedir,
     username: opts.username,
+    ...(opts.instance !== undefined ? { instance: opts.instance } : {}),
   };
 }
 
@@ -122,9 +123,13 @@ export function createDriverFactory(opts = {}) {
       } else if (backend === 'dynamic') {
         driver = createDynamicDriver(source, { env });
       } else {
+        const gitEnv =
+          opts.instance !== undefined
+            ? { ...env, KB_INSTANCE: opts.instance }
+            : env;
         driver = createGitDriver(source, {
           kbHome,
-          env,
+          env: gitEnv,
           home: kbHome,
           ...(mutationWall ? { mutationWall } : {}),
         });
@@ -158,8 +163,19 @@ export function createRuntimeDaemonClient(opts = {}) {
   if (opts.useDaemon === false) return null;
   try {
     const kbHome = kbHomeOf(opts);
-    const paths = daemonPaths({ home: kbHome, env: opts.env, tmpRoot: opts.tmpRoot });
-    return createDaemonClient({ kbHome, tmpRoot: opts.tmpRoot, timeoutMs: DAEMON_FALLBACK_BUDGET_MS, env: opts.env });
+    const paths = daemonPaths({
+      home: kbHome,
+      env: opts.env,
+      tmpRoot: opts.tmpRoot,
+      ...(opts.instance !== undefined ? { instance: opts.instance } : {}),
+    });
+    return createDaemonClient({
+      kbHome,
+      tmpRoot: opts.tmpRoot,
+      timeoutMs: DAEMON_FALLBACK_BUDGET_MS,
+      env: opts.env,
+      ...(opts.instance !== undefined ? { instance: opts.instance } : {}),
+    });
   } catch {
     return null;
   }

@@ -215,9 +215,18 @@ export function createRequestHandler(opts = {}) {
     throw new TypeError('createRequestHandler requires a dispatcher with dispatch()');
   }
   const log = typeof opts.log === 'function' ? opts.log : () => {};
+  const resolvedServerName =
+    typeof opts.serverName === 'string' && opts.serverName.length > 0
+      ? opts.serverName
+      : typeof opts.instance === 'string' && opts.instance !== '' && opts.instance !== 'default'
+        ? `kb-${opts.instance}`
+        : 'kb';
   const serverInfo = Object.freeze({
-    name: opts.serverName ?? 'kb',
+    name: resolvedServerName,
     version: typeof opts.version === 'string' ? opts.version : '0.0.0',
+    ...(typeof opts.instance === 'string' && opts.instance !== ''
+      ? { metadata: { instance: opts.instance } }
+      : {}),
   });
   const toolDefs = opts.tools ?? CORE_MCP_TOOLS;
   const toolByName = new Map(toolDefs.map((t) => [t.name, t]));

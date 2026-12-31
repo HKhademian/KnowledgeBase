@@ -2,13 +2,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DAEMON_MAX_OLD_SPACE_MB, resolveKbHome } from '../core/constants.mjs';
+import {
+  DAEMON_MAX_OLD_SPACE_MB,
+  E_ALREADY_RUNNING,
+  daemonPaths,
+  parseIdleTimeout,
+  resolveKbHome,
+  validateInstanceName,
+} from '../core/constants.mjs';
 import { assertUtf8LfNoBom } from '../core/jsonl.mjs';
 import { verifyCaBundleFile } from '../bootstrap/ca-trust.mjs';
 import { MCP_HOST_FORMATS, writeMcpConfig } from '../bootstrap/mcp-writers.mjs';
 import { materializeInstructionFiles } from '../bootstrap/templates.mjs';
-import { readSources } from '../config/registries.mjs';
+import {
+  readBindings,
+  readDaemonConfig,
+  readSources,
+  removeBinding,
+  resolveInstanceSelection,
+  upsertBinding,
+} from '../config/registries.mjs';
 import { createDaemonClient } from '../daemon/client.mjs';
+import {
+  getDaemonStatus,
+  listDaemonInstances,
+  probeListenerStatus,
+  pruneStaleDaemons,
+} from '../daemon/registry.mjs';
 import { createStaticDriver } from '../drivers/static-driver.mjs';
 import { runDoctor, formatDoctorReport } from '../doctor/runner.mjs';
 import { createCatalogPoller } from '../updater/catalog-poller.mjs';
@@ -43,6 +63,7 @@ Usage: kb [global options] <command> [arguments]
 
 Global options:
   --home <dir>       KB home directory (precedence: --home > KB_HOME > ~/.kb)
+  --instance <name>  KB daemon instance slug (default: default)
   --tmp-root <dir>   Root directory for the kb-daemon runtime socket (isolation)
   --json             Emit machine-readable JSON on stdout
   --quiet            Suppress human-readable output
@@ -68,12 +89,20 @@ Commands:
   entry remove <entryId> --source <id> [--reason <r>] [--target-trust <t>] [--branch <b>]
              [--dry-run | --dry-run-token <token>]
   sync [--source <id>]
-  bootstrap [--dir <dir>] [--host <format>] [--config <path>] [--ca <path>]
-  doctor [--dir <dir>]
+  bootstrap [mcp] [--dir <dir>] [--host <format>] [--config <path>] [--ca <path>]
+             [--instance <name>] [--server-name <id>]
+  doctor [--dir <dir>] [--instance <name> | --all]
   update status | update --check [--source <id>]
   update --apply --manifest <path> --signature <path> --bundle <path>
-  daemon start [--foreground] | stop | status | unlock <authRef> [--stdin] | lock [--ref <authRef>]
-  mcp
+  instance bind <name> [--dir <path>] [--idle-timeout <dur>]
+  instance unbind [--dir <path>]
+  instance bindings [--json]
+  daemon list [--json] | daemon prune [--json]
+  daemon start [--instance <name>] [--idle-timeout <dur>] [--foreground]
+  daemon status [--instance <name>] [--json]
+  daemon stop [--instance <name> | --all] [--force]
+  daemon unlock <authRef> [--stdin] | daemon lock [--ref <authRef>]
+  mcp [--instance <name>]
       Run the local stdio MCP server (JSON-RPC on stdout, diagnostics on stderr).
 
 Remote mutations (static-http, rest-api, git-remote) are guarded by a 2-step wall: run the
@@ -211,6 +240,17 @@ function splitGlobal(argv) {
       global.tmpRoot = token.slice('--tmp-root='.length);
       continue;
     }
+    if (token === '--instance') {
+      const value = argv[i + 1];
+      if (value === undefined) throw new UsageError('--instance expects a value');
+      global.instance = value;
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('--instance=')) {
+      global.instance = token.slice('--instance='.length);
+      continue;
+    }
     if (token === '--json') {
       global.json = true;
       continue;
@@ -231,6 +271,31 @@ function splitGlobal(argv) {
     break;
   }
   return { global, rest: argv.slice(i) };
+}
+
+function extractSubInstanceOption(argv) {
+  let instance;
+  const filtered = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--') {
+      filtered.push(...argv.slice(i));
+      break;
+    }
+    if (token === '--instance') {
+      const value = argv[i + 1];
+      if (value === undefined) throw new UsageError('--instance expects a value');
+      instance = value;
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('--instance=')) {
+      instance = token.slice('--instance='.length);
+      continue;
+    }
+    filtered.push(token);
+  }
+  return { instance, argv: filtered };
 }
 
 function parseSubArgs(ctx, spec, argv) {
@@ -713,7 +778,12 @@ function ensureKbHomeDir(kbHome) {
 }
 
 async function cmdBootstrap(ctx, argv) {
-  const args = parseSubArgs(ctx, { string: ['dir', 'host', 'config', 'ca'] }, argv);
+  const effectiveArgv = argv[0] === 'mcp' ? argv.slice(1) : argv;
+  const args = parseSubArgs(
+    ctx,
+    { string: ['dir', 'host', 'config', 'ca', 'server-name'] },
+    effectiveArgv
+  );
   const targetDir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
   ensureKbHomeDir(ctx.kbHome);
   const gitattributes = materializeGitattributes(targetDir);
@@ -732,7 +802,8 @@ async function cmdBootstrap(ctx, argv) {
   if (args.host !== undefined) {
     const format = oneOf(args.host, MCP_HOST_FORMATS, '--host');
     const spec = {
-      name: 'kb',
+      ...(args['server-name'] !== undefined ? { name: args['server-name'] } : {}),
+      instance: ctx.instance,
       command: process.execPath,
       args: [KB_BIN, 'mcp'],
       ...(ctx.homeExplicit ? { env: { KB_HOME: ctx.kbHome } } : {}),
@@ -771,7 +842,10 @@ async function cmdBootstrap(ctx, argv) {
 }
 
 async function cmdDoctor(ctx, argv) {
-  const args = parseSubArgs(ctx, { string: ['dir', 'ca'] }, argv);
+  const args = parseSubArgs(ctx, { string: ['dir', 'ca'], boolean: ['all'] }, argv);
+  if (args.all === true && ctx.instanceExplicit === true) {
+    throw new UsageError('--instance and --all are mutually exclusive');
+  }
   const dir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
   const opts = {
     home: ctx.kbHome,
@@ -781,6 +855,7 @@ async function cmdDoctor(ctx, argv) {
     instructionDir: dir,
     pinnedPubKeys: PINNED_RELEASE_PUBKEYS,
     caFile: args.ca,
+    ...(args.all === true ? { all: true } : { instance: ctx.instance }),
   };
   const report = await runDoctor(opts);
   ctx.stdout.write(formatDoctorReport(report, { json: ctx.json }));
@@ -909,8 +984,14 @@ async function cmdUpdate(ctx, argv) {
   return 0;
 }
 
-function daemonClientFor(ctx, timeoutMs = 2000) {
-  return createDaemonClient({ kbHome: ctx.kbHome, tmpRoot: ctx.tmpRoot, timeoutMs, env: ctx.env });
+function daemonClientFor(ctx, timeoutMs = 2000, instance = undefined) {
+  return createDaemonClient({
+    kbHome: ctx.kbHome,
+    tmpRoot: ctx.tmpRoot,
+    timeoutMs,
+    env: ctx.env,
+    instance: instance ?? ctx.instance,
+  });
 }
 
 async function daemonHealth(ctx, timeoutMs = 2000) {
@@ -985,64 +1066,318 @@ function readAllStdin(stdin) {
   });
 }
 
+function daemonBaseOpts(ctx, instance = undefined) {
+  return {
+    home: ctx.kbHome,
+    kbHome: ctx.kbHome,
+    env: ctx.env,
+    tmpRoot: ctx.tmpRoot,
+    instance: instance ?? ctx.instance,
+  };
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function forceStopInstance(ctx, instance, beforeStatus) {
+  const opts = daemonBaseOpts(ctx, instance);
+  const paths = daemonPaths(opts);
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  const checkPosix = process.platform !== 'win32';
+  let pid = null;
+  let pidOwned = false;
+  let metadataRow = null;
+
+  try {
+    const pidPath = path.resolve(paths.pidFile);
+    const st = fs.lstatSync(pidPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      const err = new Error('Refusing to force-stop: daemon.pid is not a regular file');
+      err.code = 'KB_DAEMON_PID_INVALID';
+      throw err;
+    }
+    if (checkPosix && uid !== undefined && st.uid !== uid) {
+      const err = new Error('Refusing to force-stop: daemon.pid UID mismatch');
+      err.code = 'KB_DAEMON_PID_UID_MISMATCH';
+      throw err;
+    }
+    const raw = fs.readFileSync(pidPath, 'utf8').trim();
+    if (/^\d+$/.test(raw)) {
+      pid = Number.parseInt(raw, 10);
+      pidOwned = true;
+    }
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') throw err;
+  }
+
+  try {
+    const metaRaw = fs.readFileSync(path.resolve(paths.metadataFile), 'utf8').trim();
+    if (metaRaw.length > 0) {
+      const row = JSON.parse(metaRaw.split('\n')[0]);
+      if (row && row.instance === instance) metadataRow = row;
+    }
+  } catch {
+    metadataRow = null;
+  }
+
+  if (pid !== null && pid > 0 && pid !== process.pid) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch (err) {
+      if (err && err.code !== 'ESRCH') throw err;
+    }
+    await sleepMs(150);
+    try {
+      process.kill(pid, 0);
+      process.kill(pid, 'SIGKILL');
+      await sleepMs(100);
+    } catch {
+      // Process already terminated
+    }
+  }
+
+  const removed = [];
+  const unlinkIfOwned = (filePath, { socket = false, ownershipProof }) => {
+    if (!ownershipProof) return;
+    try {
+      const resolved = path.resolve(filePath);
+      const st = fs.lstatSync(resolved);
+      if (st.isSymbolicLink()) return;
+      if (socket ? !st.isSocket() : !st.isFile()) return;
+      if (checkPosix && uid !== undefined && st.uid !== uid) return;
+      fs.unlinkSync(resolved);
+      removed.push(resolved);
+    } catch {
+      // Best-effort compare-and-delete cleanup
+    }
+  };
+
+  // Re-validate PID ownership immediately before any compare-and-delete.
+  let pidStillOwns = false;
+  try {
+    const pidPath = path.resolve(paths.pidFile);
+    const st = fs.lstatSync(pidPath);
+    if (!st.isSymbolicLink() && st.isFile()) {
+      const content = fs.readFileSync(pidPath, 'utf8').trim();
+      if (pid !== null && content === String(pid)) {
+        pidStillOwns = true;
+        unlinkIfOwned(pidPath, { ownershipProof: true });
+      }
+    }
+  } catch {
+    // Already gone
+  }
+
+  let metadataOwned = false;
+  try {
+    const metaPath = path.resolve(paths.metadataFile);
+    const st = fs.lstatSync(metaPath);
+    if (!st.isSymbolicLink() && st.isFile()) {
+      const row = JSON.parse(fs.readFileSync(metaPath, 'utf8').trim().split('\n')[0]);
+      metadataOwned =
+        row &&
+        row.instance === instance &&
+        row.pid === (pid ?? beforeStatus?.pid ?? -1);
+      if (metadataOwned) unlinkIfOwned(metaPath, { ownershipProof: true });
+    }
+  } catch {
+    metadataOwned = false;
+  }
+
+  const tokenOwned = pidStillOwns || metadataOwned;
+  unlinkIfOwned(paths.tokenFile, { ownershipProof: tokenOwned });
+
+  if (paths.transport === 'unix-socket') {
+    let sockStat = null;
+    try {
+      sockStat = fs.lstatSync(path.resolve(paths.socketPath));
+    } catch {
+      sockStat = null;
+    }
+    if (sockStat !== null && !sockStat.isSymbolicLink() && sockStat.isSocket()) {
+      const probe = await probeListenerStatus(paths.socketPath);
+      if (!probe.alive) {
+        unlinkIfOwned(paths.socketPath, {
+          socket: true,
+          ownershipProof: tokenOwned,
+        });
+      }
+    }
+  }
+
+  const after = await getDaemonStatus(opts);
+  return {
+    instance,
+    stopped: !after.running,
+    running: after.running,
+    pid: pid ?? beforeStatus?.pid ?? null,
+    forced: true,
+    removed,
+  };
+}
+
+async function stopOneInstance(ctx, instance, { force = false } = {}) {
+  const opts = daemonBaseOpts(ctx, instance);
+  const before = await getDaemonStatus(opts);
+  if (before.running) {
+    try {
+      await daemonClientFor(ctx, 2000, instance).shutdown();
+    } catch {
+      // Fall through to the bounded wait and optional --force path.
+    }
+    const deadline = Date.now() + (force ? 1200 : 3000);
+    while (Date.now() < deadline) {
+      const status = await getDaemonStatus(opts);
+      if (!status.running) {
+        return { instance, stopped: true, running: false, pid: before.pid, forced: false };
+      }
+      await sleepMs(50);
+    }
+  } else if (!force) {
+    return { instance, stopped: false, running: false, pid: null, forced: false };
+  }
+
+  if (!force) {
+    const after = await getDaemonStatus(opts);
+    return {
+      instance,
+      stopped: !after.running,
+      running: after.running,
+      pid: before.pid,
+      forced: false,
+    };
+  }
+  if (before.state === 'stopped' && before.pid === null) {
+    return { instance, stopped: false, running: false, pid: null, forced: false };
+  }
+  return forceStopInstance(ctx, instance, before);
+}
+
 async function cmdDaemon(ctx, argv) {
   const sub = argv[0];
   const rest = argv.slice(1);
+
+  if (sub === 'list') {
+    parseSubArgs(ctx, {}, rest);
+    const data = await listDaemonInstances({
+      home: ctx.kbHome,
+      env: ctx.env,
+      tmpRoot: ctx.tmpRoot,
+    });
+    if (ctx.json) {
+      ctx.printJson(data);
+    } else if (!ctx.quiet) {
+      for (const inst of data.instances) {
+        ctx.print(
+          `${inst.instance}  state=${inst.state}  running=${inst.running}  pid=${inst.pid ?? '-'}  idleTimeoutMs=${inst.idleTimeoutMs ?? 'disabled'}  lastActivityAt=${inst.lastActivityAt ?? '-'}  expiresAt=${inst.expiresAt ?? '-'}`
+        );
+      }
+      if (data.instances.length === 0) ctx.print('No daemon instances found.');
+    }
+    return 0;
+  }
+
   if (sub === 'status') {
     parseSubArgs(ctx, {}, rest);
-    const status = await daemonHealth(ctx);
-    if (ctx.json) ctx.printJson(status);
-    else if (!ctx.quiet) {
-      ctx.print(status.running ? `kb-daemon running (pid ${status.pid}, ${status.transport}, uptime ${status.uptimeMs} ms)` : 'kb-daemon is not running');
+    const status = await getDaemonStatus(daemonBaseOpts(ctx));
+    if (ctx.json) {
+      ctx.printJson(status);
+    } else if (!ctx.quiet) {
+      ctx.print(
+        status.running
+          ? `kb-daemon ${status.instance} running (pid ${status.pid}, ${status.transport})`
+          : `kb-daemon ${status.instance} ${status.state}`
+      );
       ctx.print(`socket: ${status.socketPath}`);
     }
     return status.running ? 0 : ERROR_EXIT;
   }
-  if (sub === 'stop') {
+
+  if (sub === 'prune') {
     parseSubArgs(ctx, {}, rest);
-    const before = await daemonHealth(ctx);
-    if (!before.running) {
-      if (ctx.json) ctx.printJson({ stopped: false, running: false });
-      else if (!ctx.quiet) ctx.print('kb-daemon is not running');
-      return 0;
+    const result = await pruneStaleDaemons({
+      home: ctx.kbHome,
+      env: ctx.env,
+      tmpRoot: ctx.tmpRoot,
+    });
+    if (ctx.json) {
+      ctx.printJson(result);
+    } else if (!ctx.quiet) {
+      ctx.print(`pruned ${result.pruned.length} stale daemon instance(s) (scanned ${result.scanned})`);
     }
-    await daemonClientFor(ctx).shutdown();
-    // Wait for the listener to disappear so a follow-up start never races a shutting-down daemon.
-    const deadline = Date.now() + 3000;
-    let status = await daemonHealth(ctx, 500);
-    while (status.running && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      status = await daemonHealth(ctx, 500);
-    }
-    if (ctx.json) ctx.printJson({ stopped: !status.running, pid: before.pid });
-    else if (!ctx.quiet) ctx.print(`kb-daemon stopped (pid ${before.pid})`);
     return 0;
   }
+
   if (sub === 'start') {
-    const args = parseSubArgs(ctx, { boolean: ['foreground'] }, rest);
-    const before = await daemonHealth(ctx);
+    const args = parseSubArgs(ctx, { string: ['idle-timeout'], boolean: ['foreground'] }, rest);
+    let idleTimeout;
+    if (args['idle-timeout'] !== undefined) {
+      const parsed = parseIdleTimeout(args['idle-timeout'], {
+        allowDisabled: true,
+        allowUnset: false,
+      });
+      idleTimeout = parsed.normalized;
+    }
+    if (idleTimeout === undefined) {
+      const envVal = ctx.env?.KB_DAEMON_IDLE_TIMEOUT;
+      if (envVal !== undefined && envVal !== null && envVal !== '') {
+        parseIdleTimeout(envVal, { allowDisabled: true, allowUnset: false });
+      } else {
+        const cfg = readDaemonConfig({
+          home: ctx.kbHome,
+          env: ctx.env,
+          instance: ctx.instance,
+        });
+        if (cfg && typeof cfg.idleTimeout === 'string') {
+          parseIdleTimeout(cfg.idleTimeout, { allowDisabled: true, allowUnset: false });
+        } else {
+          readBindings({ home: ctx.kbHome, env: ctx.env });
+        }
+      }
+    }
+    const opts = daemonBaseOpts(ctx);
+    const before = await getDaemonStatus(opts);
     if (before.running) {
-      if (ctx.json) ctx.printJson({ started: false, alreadyRunning: true, ...before });
-      else if (!ctx.quiet) ctx.print(`kb-daemon already running (pid ${before.pid})`);
-      return 0;
+      const err = new Error(`kb-daemon instance '${ctx.instance}' is already running`);
+      err.code = E_ALREADY_RUNNING;
+      throw err;
     }
     if (args.foreground === true) {
       const { runDaemonWorker } = await import('./daemon-worker.mjs');
-      await runDaemonWorker({ kbHome: ctx.kbHome, tmpRoot: ctx.tmpRoot, env: ctx.env });
+      await runDaemonWorker({
+        kbHome: ctx.kbHome,
+        tmpRoot: ctx.tmpRoot,
+        env: ctx.env,
+        instance: ctx.instance,
+        idleTimeout,
+        cwd: process.cwd(),
+      });
       return 0;
     }
-    const child = spawn(
-      process.execPath,
-      [`--max-old-space-size=${DAEMON_MAX_OLD_SPACE_MB}`, DAEMON_WORKER, '--home', ctx.kbHome, ...(ctx.tmpRoot ? ['--tmp-root', ctx.tmpRoot] : [])],
-      { detached: true, stdio: 'ignore', windowsHide: true, env: { ...ctx.env, KB_HOME: ctx.kbHome } }
-    );
+    const childArgs = [
+      `--max-old-space-size=${DAEMON_MAX_OLD_SPACE_MB}`,
+      DAEMON_WORKER,
+      '--home',
+      ctx.kbHome,
+      '--instance',
+      ctx.instance,
+      ...(idleTimeout !== undefined ? ['--idle-timeout', idleTimeout] : []),
+      ...(ctx.tmpRoot ? ['--tmp-root', ctx.tmpRoot] : []),
+    ];
+    const child = spawn(process.execPath, childArgs, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { ...ctx.env, KB_HOME: ctx.kbHome },
+    });
     child.unref();
     const deadline = Date.now() + 5000;
     let status = { running: false };
     while (Date.now() < deadline) {
-      status = await daemonHealth(ctx, 500);
+      status = await getDaemonStatus(opts);
       if (status.running) break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await sleepMs(100);
     }
     if (!status.running) {
       const err = new Error('kb-daemon did not become available within 5 s');
@@ -1050,9 +1385,49 @@ async function cmdDaemon(ctx, argv) {
       throw err;
     }
     if (ctx.json) ctx.printJson({ started: true, ...status });
-    else if (!ctx.quiet) ctx.print(`kb-daemon started (pid ${status.pid})`);
+    else if (!ctx.quiet) ctx.print(`kb-daemon started (pid ${status.pid}, instance ${ctx.instance})`);
     return 0;
   }
+
+  if (sub === 'stop') {
+    const args = parseSubArgs(ctx, { boolean: ['all', 'force'] }, rest);
+    if (args.all === true) {
+      if (ctx.instanceExplicit === true) {
+        throw new UsageError('--instance and --all are mutually exclusive');
+      }
+      const data = await listDaemonInstances({
+        home: ctx.kbHome,
+        env: ctx.env,
+        tmpRoot: ctx.tmpRoot,
+      });
+      const results = [];
+      for (const inst of data.instances) {
+        if (inst.state === 'stopped' && args.force !== true) {
+          results.push({ instance: inst.instance, stopped: false, running: false, pid: null, forced: false });
+          continue;
+        }
+        results.push(await stopOneInstance(ctx, inst.instance, { force: args.force === true }));
+      }
+      if (ctx.json) {
+        ctx.printJson({ stopped: results.every((r) => r.stopped), results });
+      } else if (!ctx.quiet) {
+        ctx.print(`kb-daemon stop --all processed ${results.length} instance(s)`);
+      }
+      return 0;
+    }
+    const result = await stopOneInstance(ctx, ctx.instance, { force: args.force === true });
+    if (ctx.json) {
+      ctx.printJson(result);
+    } else if (!ctx.quiet) {
+      ctx.print(
+        result.stopped
+          ? `kb-daemon ${ctx.instance} stopped (pid ${result.pid})${result.forced ? ' [forced]' : ''}`
+          : `kb-daemon ${ctx.instance} is not running`
+      );
+    }
+    return 0;
+  }
+
   if (sub === 'unlock') {
     const args = parseSubArgs(ctx, { boolean: ['stdin'], positional: ['authRef'], minPositional: 1 }, rest);
     const authRef = requireValue(args.authRef, '<authRef>');
@@ -1069,12 +1444,88 @@ async function cmdDaemon(ctx, argv) {
     const args = parseSubArgs(ctx, { string: ['ref'] }, rest);
     const client = daemonClientFor(ctx);
     const res = await client.lockSecret(args.ref);
-    const out = { locked: res.locked === true || res.ok === true, cleared: res.cleared ?? null };
+    const out = { locked: res.locked === true || res.ok === true, cleared: res.clearedCount ?? res.cleared ?? null };
     if (ctx.json) ctx.printJson(out);
     else if (!ctx.quiet) ctx.print('kb-daemon secret vault locked');
     return 0;
   }
-  throw new UsageError(`Unknown daemon subcommand '${String(sub)}' (expected start|stop|status|unlock|lock)`);
+  throw new UsageError(
+    `Unknown daemon subcommand '${String(sub)}' (expected list|status|start|stop|prune|unlock|lock)`
+  );
+}
+
+async function cmdInstance(ctx, argv) {
+  const sub = argv[0];
+  const rest = argv.slice(1);
+  const baseOpts = { home: ctx.kbHome, env: ctx.env, cwd: process.cwd() };
+
+  if (sub === 'bind') {
+    const args = parseSubArgs(
+      ctx,
+      {
+        string: ['dir', 'idle-timeout'],
+        positional: ['name'],
+        minPositional: 1,
+      },
+      rest
+    );
+    const instance = validateInstanceName(args.name);
+    let idleTimeout;
+    if (args['idle-timeout'] !== undefined) {
+      const parsed = parseIdleTimeout(args['idle-timeout'], {
+        allowDisabled: true,
+        allowUnset: false,
+      });
+      idleTimeout = parsed.normalized;
+    }
+    const dir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
+    const result = upsertBinding(
+      {
+        dir,
+        instance,
+        ...(idleTimeout !== undefined ? { idleTimeout } : {}),
+        updatedAt: new Date().toISOString(),
+      },
+      baseOpts
+    );
+    if (ctx.json) {
+      ctx.printJson(result);
+    } else if (!ctx.quiet) {
+      ctx.print(`bound ${result.binding.dir} -> ${result.binding.instance}`);
+    }
+    return 0;
+  }
+
+  if (sub === 'unbind') {
+    const args = parseSubArgs(ctx, { string: ['dir'] }, rest);
+    const dir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
+    const result = removeBinding(dir, baseOpts);
+    if (ctx.json) {
+      ctx.printJson(result);
+    } else if (!ctx.quiet) {
+      ctx.print(result.removed ? `unbound ${dir}` : `no binding found for ${dir}`);
+    }
+    return 0;
+  }
+
+  if (sub === 'bindings') {
+    parseSubArgs(ctx, {}, rest);
+    const rows = readBindings(baseOpts);
+    const result = { schemaVersion: 1, kbHome: ctx.kbHome, bindings: rows };
+    if (ctx.json) {
+      ctx.printJson(result);
+    } else if (!ctx.quiet) {
+      for (const row of rows) {
+        ctx.print(
+          `${row.dir} -> ${row.instance}${row.idleTimeout ? ` idleTimeout=${row.idleTimeout}` : ''}`
+        );
+      }
+      if (rows.length === 0) ctx.print('No directory bindings configured.');
+    }
+    return 0;
+  }
+
+  throw new UsageError(`Unknown instance subcommand '${String(sub)}' (expected bind|unbind|bindings)`);
 }
 
 async function cmdMcp(ctx) {
@@ -1084,6 +1535,8 @@ async function cmdMcp(ctx) {
     log: ctx.quiet ? () => {} : (entry) => ctx.stderr.write(`${JSON.stringify(entry)}\n`),
     dispatcher: ctx.dispatcher,
     version: packageVersion(),
+    instance: ctx.instance,
+    serverName: ctx.instance === 'default' ? 'kb' : `kb-${ctx.instance}`,
   });
   await server.done;
   return 0;
@@ -1112,15 +1565,12 @@ export async function runCli(argv, opts = {}) {
   const { global, rest } = parsedGlobal;
   const explicitHome = opts.home ?? global.home;
   const kbHome = resolveKbHome({ home: explicitHome, env });
-  const homeOpts = Object.freeze({ home: kbHome, env });
-  const wall = new TokenWall({ store: new FileTokenStore({ dir: path.join(kbHome, 'cache', 'mutation-tokens') }) });
   const ctx = {
     stdout,
     stderr,
     stdin,
     env,
     kbHome,
-    homeOpts,
     tmpRoot: global.tmpRoot,
     json: global.json === true,
     quiet: global.quiet === true,
@@ -1132,14 +1582,6 @@ export async function runCli(argv, opts = {}) {
       stdout.write(`${JSON.stringify(data, null, 2)}\n`);
     },
   };
-  ctx.factory = createDriverFactory({ home: kbHome, env, tmpRoot: global.tmpRoot, wall });
-  ctx.dispatcher = createCoreToolDispatcher({
-    home: kbHome,
-    env,
-    tmpRoot: global.tmpRoot,
-    wall,
-    log: () => {},
-  });
 
   try {
     if (global.version === true) {
@@ -1150,7 +1592,48 @@ export async function runCli(argv, opts = {}) {
       stdout.write(HELP);
       return rest.length === 0 && global.help !== true ? USAGE_EXIT : 0;
     }
-    const [command, ...commandArgv] = rest;
+    const [command, ...rawCommandArgv] = rest;
+    let commandArgv = rawCommandArgv;
+    let subInstance;
+    if (['daemon', 'mcp', 'doctor', 'bootstrap'].includes(command)) {
+      const extracted = extractSubInstanceOption(commandArgv);
+      subInstance = extracted.instance;
+      commandArgv = extracted.argv;
+    }
+    const explicitInstanceChoice =
+      subInstance !== undefined ? subInstance : global.instance;
+    const selection = resolveInstanceSelection({
+      home: kbHome,
+      env,
+      ...(explicitInstanceChoice !== undefined ? { instance: explicitInstanceChoice } : {}),
+      cwd: opts.cwd ?? process.cwd(),
+    });
+    ctx.instance = selection.instance;
+    ctx.instanceSource = selection.source;
+    ctx.instanceExplicit = explicitInstanceChoice !== undefined;
+    ctx.instanceWarnings = selection.warnings;
+    ctx.instanceInfo = selection.info;
+    ctx.homeOpts = Object.freeze({ home: kbHome, env, instance: selection.instance });
+    const wall = new TokenWall({
+      store: new FileTokenStore({ dir: path.join(kbHome, 'cache', 'mutation-tokens') }),
+    });
+    ctx.wall = wall;
+    ctx.factory = createDriverFactory({
+      home: kbHome,
+      env,
+      tmpRoot: global.tmpRoot,
+      wall,
+      instance: selection.instance,
+    });
+    ctx.dispatcher = createCoreToolDispatcher({
+      home: kbHome,
+      env,
+      tmpRoot: global.tmpRoot,
+      wall,
+      instance: selection.instance,
+      log: () => {},
+    });
+
     switch (command) {
       case 'catalog':
         if (commandArgv[0] !== 'list') throw new UsageError("Usage: kb catalog list [--pack <dir> | --source <id>] [--limit <n>]");
@@ -1167,6 +1650,8 @@ export async function runCli(argv, opts = {}) {
         return await cmdDoctor(ctx, commandArgv);
       case 'update':
         return await cmdUpdate(ctx, commandArgv);
+      case 'instance':
+        return await cmdInstance(ctx, commandArgv);
       case 'daemon':
         return await cmdDaemon(ctx, commandArgv);
       case 'mcp':

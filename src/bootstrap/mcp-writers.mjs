@@ -2,6 +2,7 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { validateInstanceName } from '../core/constants.mjs';
 
 export const MCP_HOST_FORMATS = Object.freeze([
   'vscode',
@@ -30,6 +31,7 @@ const INLINE_SECRET_VALUE_RE = new RegExp(
 const ALLOWED_NON_SECRET_ENV_KEYS = new Set([
   'KB_AUTH_REF',
   'KB_HOME',
+  'KB_INSTANCE',
   'NODE_EXTRA_CA_CERTS',
   'GIT_SSL_CAINFO',
   'KB_PROFILE',
@@ -88,6 +90,18 @@ function assertNoInlineSecret(value, label) {
   }
 }
 
+function withSpecOptions(spec, opts = {}) {
+  if (!isPlainObject(spec)) return spec;
+  let next = spec;
+  if (opts.instance !== undefined && spec.instance === undefined) {
+    next = { ...next, instance: opts.instance };
+  }
+  if (opts.serverName !== undefined && spec.name === undefined) {
+    next = { ...next, name: opts.serverName };
+  }
+  return next;
+}
+
 function normalizeMcpSpec(spec) {
   if (!isPlainObject(spec)) {
     throw new McpWriterError('MCP server spec must be a plain object', {
@@ -105,7 +119,23 @@ function normalizeMcpSpec(spec) {
     }
   }
 
-  const name = spec.name ?? 'kb';
+  let instance = null;
+  const rawInstance =
+    spec.instance !== undefined && spec.instance !== null
+      ? spec.instance
+      : spec.env && spec.env.KB_INSTANCE !== undefined && spec.env.KB_INSTANCE !== ''
+        ? spec.env.KB_INSTANCE
+        : null;
+  if (rawInstance !== null) {
+    try {
+      instance = validateInstanceName(rawInstance);
+    } catch (err) {
+      throw new McpWriterError(err.message, { code: err.code ?? 'E_INVALID_INSTANCE' });
+    }
+  }
+
+  const defaultName = instance && instance !== 'default' ? `kb-${instance}` : 'kb';
+  const name = spec.name ?? defaultName;
   if (
     typeof name !== 'string' ||
     !SERVER_NAME_RE.test(name) ||
@@ -137,6 +167,13 @@ function normalizeMcpSpec(spec) {
       );
     }
     args.push(arg);
+  }
+
+  if (instance !== null) {
+    const hasInstanceArg = args.some((arg) => arg === '--instance' || arg.startsWith('--instance='));
+    if (!hasInstanceArg) {
+      args.push('--instance', instance);
+    }
   }
 
   let authRef = null;
@@ -184,6 +221,9 @@ function normalizeMcpSpec(spec) {
   if (authRef && !env.KB_AUTH_REF) {
     env.KB_AUTH_REF = authRef;
   }
+  if (instance !== null && !env.KB_INSTANCE) {
+    env.KB_INSTANCE = instance;
+  }
 
   // Sort env keys canonically for byte-for-byte determinism
   const canonicalEnv = {};
@@ -193,6 +233,7 @@ function normalizeMcpSpec(spec) {
 
   return {
     name,
+    instance,
     command,
     args,
     env: canonicalEnv,
@@ -271,8 +312,8 @@ function parseExistingJsonObject(existingContent, label, opts = {}) {
 }
 
 // Format 1: VS Code JSON (`"servers"`)
-export function renderVscodeMcpConfig(spec, existingContent = null) {
-  const normalized = normalizeMcpSpec(spec);
+export function renderVscodeMcpConfig(spec, existingContent = null, opts = {}) {
+  const normalized = normalizeMcpSpec(withSpecOptions(spec, opts));
   const root = parseExistingJsonObject(existingContent, 'VS Code MCP config');
 
   if (Object.hasOwn(root, 'servers') && !isPlainObject(root.servers)) {
@@ -295,8 +336,8 @@ export function renderVscodeMcpConfig(spec, existingContent = null) {
 }
 
 // Format 2: Standard JSON (`"mcpServers"`)
-export function renderJsonMcpServersConfig(spec, existingContent = null) {
-  const normalized = normalizeMcpSpec(spec);
+export function renderJsonMcpServersConfig(spec, existingContent = null, opts = {}) {
+  const normalized = normalizeMcpSpec(withSpecOptions(spec, opts));
   const root = parseExistingJsonObject(existingContent, 'JSON mcpServers config');
 
   if (Object.hasOwn(root, 'mcpServers') && !isPlainObject(root.mcpServers)) {
@@ -320,7 +361,7 @@ export function renderJsonMcpServersConfig(spec, existingContent = null) {
 
 // Format 3: CLI JSON add (`execFile` argv builder; shell: false, windowsHide: true)
 export function buildCliJsonAddCommand(spec, opts = {}) {
-  const normalized = normalizeMcpSpec(spec);
+  const normalized = normalizeMcpSpec(withSpecOptions(spec, opts));
   const cliBinary = assertSafeString(opts.cliBinary ?? 'claude', 'opts.cliBinary');
   const subcommandArgs = Array.isArray(opts.subcommandArgs)
     ? opts.subcommandArgs.map((a, idx) => assertSafeString(a, `opts.subcommandArgs[${idx}]`))
@@ -615,8 +656,8 @@ function sectionBodyLines(section) {
   return lines;
 }
 
-export function renderTomlMcpConfig(spec, existingContent = null) {
-  const normalized = normalizeMcpSpec(spec);
+export function renderTomlMcpConfig(spec, existingContent = null, opts = {}) {
+  const normalized = normalizeMcpSpec(withSpecOptions(spec, opts));
   const targetMainHeader = `mcp_servers.${formatTomlKey(normalized.name)}`;
 
   const newBlock = renderTomlServerBlock(normalized).trimEnd();
@@ -654,8 +695,8 @@ export function renderTomlMcpConfig(spec, existingContent = null) {
 }
 
 // Format 5: Native MCP registration API descriptor payload
-export function buildNativeApiMcpDescriptor(spec) {
-  const normalized = normalizeMcpSpec(spec);
+export function buildNativeApiMcpDescriptor(spec, opts = {}) {
+  const normalized = normalizeMcpSpec(withSpecOptions(spec, opts));
   return Object.freeze({
     format: 'native-api',
     apiVersion: 'kb.mcp/v1',
@@ -743,7 +784,7 @@ export async function writeMcpConfig(format, spec, opts = {}) {
   }
 
   if (format === 'native-api') {
-    const descriptor = buildNativeApiMcpDescriptor(spec);
+    const descriptor = buildNativeApiMcpDescriptor(spec, opts);
     if (typeof opts.register === 'function') {
       const response = await opts.register(descriptor);
       return { format, descriptor, applied: true, response };
@@ -793,11 +834,11 @@ export async function writeMcpConfig(format, spec, opts = {}) {
 
   let content;
   if (format === 'vscode') {
-    content = renderVscodeMcpConfig(spec, existingContent);
+    content = renderVscodeMcpConfig(spec, existingContent, opts);
   } else if (format === 'json-mcpServers') {
-    content = renderJsonMcpServersConfig(spec, existingContent);
+    content = renderJsonMcpServersConfig(spec, existingContent, opts);
   } else {
-    content = renderTomlMcpConfig(spec, existingContent);
+    content = renderTomlMcpConfig(spec, existingContent, opts);
   }
 
   let writtenPath = null;
@@ -820,7 +861,7 @@ export function verifyMcpConfigParity(format, spec, opts = {}) {
 
   let normalized;
   try {
-    normalized = normalizeMcpSpec(spec);
+    normalized = normalizeMcpSpec(withSpecOptions(spec, opts));
   } catch (err) {
     return { ok: false, format, reason: err.message, code: err.code };
   }

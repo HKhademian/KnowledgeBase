@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { daemonPaths } from '../../src/core/constants.mjs';
 import { writeEndpoints } from '../../src/config/registries.mjs';
 import { createFixturePack, makeSandbox, parseJson, runKb, REPO_ROOT } from './helpers.mjs';
 
@@ -198,7 +199,8 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
     assert.equal(parseJson(start.stdout).started, true);
     const socketDir = path.join(sandbox.tmpRoot, `kb-${process.getuid?.() ?? 0}`);
     assert.equal(fs.lstatSync(socketDir).mode & 0o777, 0o700);
-    assert.equal(fs.lstatSync(path.join(socketDir, 'd.sock')).mode & 0o777, 0o600);
+    const expectedPaths = daemonPaths({ home: sandbox.kbHome, tmpRoot: sandbox.tmpRoot });
+    assert.equal(fs.lstatSync(expectedPaths.socketPath).mode & 0o777, 0o600);
 
     const search = await runKb([
       '--home',
