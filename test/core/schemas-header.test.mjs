@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,13 +18,20 @@ import {
   POLLER_OFFLINE_TIMEOUT_MS,
   RELEASE_POINTER_FILE,
   RELEASE_POINTER_SCHEMA,
+  VAULT_AUTO_LOCK_MS,
   daemonPaths,
+  parseIdleTimeout,
   resolveAuth,
+  resolveInstanceDir,
   resolveKbHome,
   tlsOptions,
+  validateInstanceName,
 } from '../../src/core/constants.mjs';
 import {
   BACKEND_FAMILIES,
+  DAEMON_CONFIG_SCHEMA,
+  DAEMON_METADATA_SCHEMA,
+  INSTANCE_BINDING_SCHEMA,
   SCHEMAS,
   TRANSPORTS,
   TRUST_NAMES,
@@ -511,7 +519,9 @@ test('TC-P1-01: header.mjs parses, serializes, escapes -->, enforces 4096 UTF-8 
 test('constants.mjs: resolveKbHome, daemonPaths, release pointer, IPC methods, resolveAuth, tlsOptions', async () => {
   // Constants sanity
   assert.equal(DAEMON_MAX_OLD_SPACE_MB, 128);
-  assert.equal(DAEMON_IDLE_TIMEOUT_MS, 900_000);
+  assert.equal(DAEMON_IDLE_TIMEOUT_MS, 3_600_000);
+  assert.equal(VAULT_AUTO_LOCK_MS, 3_600_000);
+  assert.equal(parseIdleTimeout('60m').idleTimeoutMs, 3_600_000);
   assert.equal(DAEMON_FALLBACK_TIMEOUT_MS, 150);
   assert.equal(POLLER_OFFLINE_TIMEOUT_MS, 2500);
   assert.equal(LINE1_HEADER_MAX_BYTES, 4096);
@@ -561,11 +571,19 @@ test('constants.mjs: resolveKbHome, daemonPaths, release pointer, IPC methods, r
   assert.throws(() => resolveKbHome({ home: '' }));
   assert.throws(() => resolveKbHome({ home: '/tmp/bad\0path' }));
 
-  // daemonPaths POSIX (macOS/Linux) + optional tmpRoot override
+  // daemonPaths POSIX (macOS/Linux): canonical <hash12>.sock + optional tmpRoot override
+  const canonicalHome = path.join(fs.realpathSync('/tmp'), 'kb-test-home');
+  const expectedHash = crypto
+    .createHash('sha256')
+    .update(`${canonicalHome}\0default`, 'utf8')
+    .digest('hex')
+    .slice(0, 12);
   const posix = daemonPaths({ platform: 'darwin', uid: 501, home: '/tmp/kb-test-home' });
   assert.equal(posix.transport, 'unix-socket');
   assert.equal(posix.dir, '/tmp/kb-501');
-  assert.equal(posix.socketPath, '/tmp/kb-501/d.sock');
+  assert.equal(posix.hash12, expectedHash);
+  assert.equal(posix.socketPath, `/tmp/kb-501/${expectedHash}.sock`);
+  assert.equal(path.extname(posix.socketPath), '.sock');
   assert.ok(Buffer.byteLength(posix.socketPath, 'utf8') <= 104);
   assert.equal(posix.tokenFile, path.join(path.resolve('/tmp/kb-test-home'), 'daemon.token'));
   assert.equal(posix.pidFile, path.join(path.resolve('/tmp/kb-test-home'), 'daemon.pid'));
@@ -577,7 +595,9 @@ test('constants.mjs: resolveKbHome, daemonPaths, release pointer, IPC methods, r
     tmpRoot: '/var/tmp/',
   });
   assert.equal(customTmp.dir, '/var/tmp/kb-1000');
-  assert.equal(customTmp.socketPath, '/var/tmp/kb-1000/d.sock');
+  assert.equal(customTmp.hash12, expectedHash);
+  assert.equal(customTmp.socketPath, `/var/tmp/kb-1000/${expectedHash}.sock`);
+  assert.equal(path.extname(customTmp.socketPath), '.sock');
   assert.throws(
     () =>
       daemonPaths({
@@ -589,6 +609,12 @@ test('constants.mjs: resolveKbHome, daemonPaths, release pointer, IPC methods, r
     RangeError
   );
 
+  const instancePaths = resolveInstanceDir({ home: '/tmp/kb-test-home', instance: 'work' });
+  assert.equal(instancePaths.instance, 'work');
+  assert.equal(instancePaths.isDefault, false);
+  assert.equal(instancePaths.instanceDir, path.join(path.resolve('/tmp/kb-test-home'), 'instances', 'work'));
+  assert.throws(() => validateInstanceName('../escape'), { code: 'E_INVALID_INSTANCE' });
+
   // daemonPaths win32
   const win = daemonPaths({
     platform: 'win32',
@@ -599,6 +625,38 @@ test('constants.mjs: resolveKbHome, daemonPaths, release pointer, IPC methods, r
   assert.match(win.pipePath, /^\\\\\.\\pipe\\kb-daemon-Dev_User_-[0-9a-f]{12}$/);
   assert.equal(win.socketPath, win.pipePath);
   assert.equal(win.tokenFile, 'C:\\kb-home\\daemon.token');
+
+  // New daemon config/metadata/binding schemas enforce additionalProperties: false
+  for (const schema of [DAEMON_CONFIG_SCHEMA, DAEMON_METADATA_SCHEMA, INSTANCE_BINDING_SCHEMA]) {
+    assert.equal(schema.additionalProperties, false);
+  }
+  assert.equal(
+    validateSchema('daemonMetadata', {
+      schemaVersion: 1,
+      instance: 'default',
+      pid: 123,
+      startedAt: VALID_ISO,
+      updatedAt: VALID_ISO,
+      idleTimeoutMs: 3_600_000,
+      lastActivityAt: VALID_ISO,
+      expiresAt: null,
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateSchema('daemonMetadata', {
+      schemaVersion: 1,
+      instance: 'default',
+      pid: 123,
+      startedAt: VALID_ISO,
+      updatedAt: VALID_ISO,
+      idleTimeoutMs: 3_600_000,
+      lastActivityAt: VALID_ISO,
+      expiresAt: null,
+      secretToken: 'nope',
+    }).ok,
+    false
+  );
 
   // resolveAuth contract
   assert.deepEqual(await resolveAuth('keychain:token-1'), {

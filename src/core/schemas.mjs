@@ -1,4 +1,10 @@
-import { RELEASE_POINTER_SCHEMA } from './constants.mjs';
+import {
+  RELEASE_POINTER_SCHEMA,
+  DAEMON_IDLE_TIMEOUT_MAX_MS,
+  DAEMON_IDLE_TIMEOUT_MIN_MS,
+  parseIdleTimeout,
+  validateInstanceName,
+} from './constants.mjs';
 
 export { RELEASE_POINTER_SCHEMA };
 
@@ -33,6 +39,8 @@ export const BACKEND_TRANSPORT_MAP = Object.freeze(
 );
 
 const PACK_ID_PATTERN = '^[a-z0-9][a-z0-9._-]*$';
+const INSTANCE_SLUG_PATTERN = '^[a-z0-9][a-z0-9_-]{0,31}$';
+const IDLE_TIMEOUT_PATTERN = '^(?:0|never|\\d+(?:ms|s|m|h))$';
 const ENTRY_ID_PATTERN = '^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)+$';
 const RELATIVE_PATH_PATTERN = '^[^/\\\\\\0]+(?:/[^/\\\\\\0]+)*$';
 const SHA256_PATTERN = '^[0-9a-f]{64}$';
@@ -308,6 +316,97 @@ export const ENDPOINT_SCHEMA = Object.freeze({
   }),
 });
 
+export const DAEMON_CONFIG_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/daemonConfig',
+  type: 'object',
+  additionalProperties: false,
+  required: ['schemaVersion', 'instance'],
+  properties: Object.freeze({
+    schemaVersion: Object.freeze({ type: 'integer', const: 1 }),
+    instance: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 32,
+      pattern: INSTANCE_SLUG_PATTERN,
+    }),
+    idleTimeout: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 32,
+      pattern: IDLE_TIMEOUT_PATTERN,
+    }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+  }),
+});
+
+export const DAEMON_METADATA_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/daemonMetadata',
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'schemaVersion',
+    'instance',
+    'pid',
+    'startedAt',
+    'updatedAt',
+    'idleTimeoutMs',
+    'lastActivityAt',
+    'expiresAt',
+  ],
+  properties: Object.freeze({
+    schemaVersion: Object.freeze({ type: 'integer', const: 1 }),
+    instance: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 32,
+      pattern: INSTANCE_SLUG_PATTERN,
+    }),
+    pid: Object.freeze({ type: 'integer', minimum: 1 }),
+    startedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    idleTimeoutMs: Object.freeze({
+      oneOf: Object.freeze([
+        Object.freeze({
+          type: 'integer',
+          minimum: DAEMON_IDLE_TIMEOUT_MIN_MS,
+          maximum: DAEMON_IDLE_TIMEOUT_MAX_MS,
+        }),
+        Object.freeze({ type: 'null' }),
+      ]),
+    }),
+    lastActivityAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    expiresAt: Object.freeze({
+      oneOf: Object.freeze([
+        Object.freeze({ type: 'string', format: 'date-time' }),
+        Object.freeze({ type: 'null' }),
+      ]),
+    }),
+  }),
+});
+
+export const INSTANCE_BINDING_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/instanceBinding',
+  type: 'object',
+  additionalProperties: false,
+  required: ['dir', 'instance', 'updatedAt'],
+  properties: Object.freeze({
+    dir: Object.freeze({ type: 'string', minLength: 1, maxLength: 4096 }),
+    instance: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 32,
+      pattern: INSTANCE_SLUG_PATTERN,
+    }),
+    idleTimeout: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 32,
+      pattern: IDLE_TIMEOUT_PATTERN,
+    }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+  }),
+});
+
 export const SCHEMAS = Object.freeze({
   pack: PACK_SCHEMA,
   header: HEADER_SCHEMA,
@@ -466,6 +565,10 @@ function validateNode(schema, value, pointer, errors) {
     });
   }
 
+  if (schema.const !== undefined && value !== schema.const) {
+    errors.push({ path: pointer, message: `must equal ${JSON.stringify(schema.const)}` });
+  }
+
   if (typeof value === 'string') {
     if (schema.minLength !== undefined && value.length < schema.minLength) {
       errors.push({ path: pointer, message: `must have length >= ${schema.minLength}` });
@@ -538,6 +641,31 @@ function validateNode(schema, value, pointer, errors) {
       validateNode(props[key], value[key], childPath, errors);
     }
 
+    // Semantic guards for instance schemas (slug denylist + strict idle-timeout grammar)
+    if (
+      (schema.$id === 'kb://schemas/daemonConfig' ||
+        schema.$id === 'kb://schemas/daemonMetadata' ||
+        schema.$id === 'kb://schemas/instanceBinding') &&
+      typeof value.instance === 'string'
+    ) {
+      try {
+        validateInstanceName(value.instance);
+      } catch (err) {
+        errors.push({ path: `${pointer}.instance`, message: `invalid instance name: ${err.message}` });
+      }
+    }
+    if (
+      (schema.$id === 'kb://schemas/daemonConfig' ||
+        schema.$id === 'kb://schemas/instanceBinding') &&
+      typeof value.idleTimeout === 'string'
+    ) {
+      try {
+        parseIdleTimeout(value.idleTimeout, { allowDisabled: true, allowUnset: false });
+      } catch (err) {
+        errors.push({ path: `${pointer}.idleTimeout`, message: err.message });
+      }
+    }
+
     // Semantic guard for source schema: transport must belong to backend family
     if (
       schema.$id === 'kb://schemas/source' &&
@@ -563,6 +691,15 @@ function resolveSchema(schemaNameOrObj) {
     }
     if (schemaNameOrObj === 'releasePointer') {
       return { name: 'releasePointer', schema: RELEASE_POINTER_SCHEMA };
+    }
+    if (schemaNameOrObj === 'daemonConfig') {
+      return { name: 'daemonConfig', schema: DAEMON_CONFIG_SCHEMA };
+    }
+    if (schemaNameOrObj === 'daemonMetadata') {
+      return { name: 'daemonMetadata', schema: DAEMON_METADATA_SCHEMA };
+    }
+    if (schemaNameOrObj === 'instanceBinding') {
+      return { name: 'instanceBinding', schema: INSTANCE_BINDING_SCHEMA };
     }
     return { name: schemaNameOrObj, schema: null };
   }
