@@ -128,7 +128,7 @@ function collectAllFilesRecursive(dir) {
 test('TC-P1-05: daemon constants and runtime flags match Phase 1 spec', () => {
   assert.equal(DAEMON_MAX_OLD_SPACE_MB, 128);
   assert.equal(DAEMON_NODE_MEMORY_FLAG, '--max-old-space-size=128');
-  assert.equal(DAEMON_IDLE_TIMEOUT_MS, 15 * 60 * 1000);
+  assert.equal(DAEMON_IDLE_TIMEOUT_MS, 3_600_000);
   assert.equal(DAEMON_FALLBACK_TIMEOUT_MS, 150);
   assert.equal(POSIX_SUN_PATH_MAX_BYTES, 104);
 });
@@ -493,7 +493,7 @@ test('TC-P1-05: stale-PID lock detection & cleanup via process.kill(pid, 0)', as
       const duplicateServer = createDaemonServer({ kbHome, tmpRoot });
       await assert.rejects(
         () => duplicateServer.start(),
-        (err) => err.code === 'KB_DAEMON_ALREADY_RUNNING'
+        (err) => err.code === 'E_ALREADY_RUNNING'
       );
 
       const client = createDaemonClient({ kbHome, tmpRoot });

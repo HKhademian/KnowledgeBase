@@ -226,6 +226,7 @@ export function resolveDaemonEndpoint(opts = {}) {
     platform: opts.platform,
     username: opts.username,
     env: opts.env,
+    instance: opts.instance,
   };
 
   let basePaths;

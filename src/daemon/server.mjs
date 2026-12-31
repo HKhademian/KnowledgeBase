@@ -6,9 +6,23 @@ import path from 'node:path';
 
 import {
   DAEMON_IDLE_TIMEOUT_MS,
+  DAEMON_IDLE_TIMEOUT_MAX_MS,
+  DAEMON_IDLE_TIMEOUT_MIN_MS,
   DAEMON_IPC_METHODS,
   DAEMON_MAX_OLD_SPACE_MB,
+  DAEMON_METADATA_THROTTLE_MS,
+  E_ALREADY_RUNNING,
+  VAULT_AUTO_LOCK_MS,
+  detectLegacySocketPath,
+  parseIdleTimeout,
+  resolveIdleTimeoutPrecedence,
 } from '../core/constants.mjs';
+import {
+  ensureInstanceStorage,
+  readBindings,
+  readDaemonConfig,
+  writeDaemonMetadata,
+} from '../config/registries.mjs';
 import { parseJsonl } from '../core/jsonl.mjs';
 import { queryPack } from '../pack/query.mjs';
 import {
@@ -36,7 +50,7 @@ import {
   writeDaemonTokenFile,
 } from './token-auth.mjs';
 
-export { DAEMON_IDLE_TIMEOUT_MS, DAEMON_IPC_METHODS, DAEMON_MAX_OLD_SPACE_MB };
+export { DAEMON_IDLE_TIMEOUT_MS, DAEMON_IPC_METHODS, DAEMON_MAX_OLD_SPACE_MB, VAULT_AUTO_LOCK_MS };
 
 export const DAEMON_NODE_MEMORY_FLAG = `--max-old-space-size=${DAEMON_MAX_OLD_SPACE_MB}`;
 export const DAEMON_NODE_EXEC_ARGS = Object.freeze([DAEMON_NODE_MEMORY_FLAG]);
@@ -234,6 +248,92 @@ function defaultIsPidAlive(pid) {
   }
 }
 
+function resolveServerIdleConfig(opts, paths) {
+  if (opts.idleTimeoutMs !== undefined) {
+    if (opts.idleTimeoutMs === null) {
+      return { idleTimeoutMs: null, disabled: true, source: 'option' };
+    }
+    if (typeof opts.idleTimeoutMs !== 'number' || !Number.isFinite(opts.idleTimeoutMs) || opts.idleTimeoutMs <= 0) {
+      throw new RangeError('idleTimeoutMs must be a positive finite number or null');
+    }
+    return { idleTimeoutMs: opts.idleTimeoutMs, disabled: false, source: 'option' };
+  }
+
+  const finish = (parsed, source) => ({
+    idleTimeoutMs: parsed.disabled ? null : parsed.idleTimeoutMs,
+    disabled: parsed.disabled,
+    source,
+  });
+
+  if (opts.idleTimeout !== undefined && opts.idleTimeout !== null) {
+    return finish(
+      parseIdleTimeout(opts.idleTimeout, { allowDisabled: true, allowUnset: false }),
+      'cli'
+    );
+  }
+
+  const env = opts.env ?? process.env;
+  const envValue = env?.KB_DAEMON_IDLE_TIMEOUT;
+  if (envValue !== undefined && envValue !== null && envValue !== '') {
+    return finish(
+      parseIdleTimeout(envValue, { allowDisabled: true, allowUnset: false }),
+      'env'
+    );
+  }
+
+  let configValue;
+  try {
+    const config = readDaemonConfig({
+      ...opts,
+      home: paths.kbHome,
+      instance: paths.instance,
+      platform: paths.platform,
+      uid: opts.uid,
+    });
+    if (config && typeof config.idleTimeout === 'string') configValue = config.idleTimeout;
+  } catch (err) {
+    if (opts.ignoreConfigErrors !== true) throw err;
+  }
+  if (configValue !== undefined) {
+    return finish(parseIdleTimeout(configValue, { allowDisabled: true, allowUnset: false }), 'config');
+  }
+
+  let bindingValue;
+  try {
+    const rows = readBindings({
+      ...opts,
+      home: paths.kbHome,
+      instance: paths.instance,
+      platform: paths.platform,
+      uid: opts.uid,
+    });
+    const matching = rows.filter(
+      (row) => row.instance === paths.instance && typeof row.idleTimeout === 'string'
+    );
+    if (matching.length > 0) {
+      const cwdCandidate =
+        typeof opts.cwd === 'string' ? path.resolve(opts.cwd) : null;
+      const preferred = cwdCandidate
+        ? matching.find((row) => {
+            const normalized = path.resolve(row.dir);
+            return cwdCandidate === normalized || cwdCandidate.startsWith(`${normalized}${path.sep}`);
+          })
+        : null;
+      bindingValue = (preferred ?? matching[0]).idleTimeout;
+    }
+  } catch (err) {
+    if (opts.ignoreBindingErrors !== true) throw err;
+  }
+  if (bindingValue !== undefined) {
+    return finish(parseIdleTimeout(bindingValue, { allowDisabled: true, allowUnset: false }), 'binding');
+  }
+
+  return finish(
+    parseIdleTimeout('60m', { allowDisabled: true, allowUnset: false }),
+    'default'
+  );
+}
+
 function ensureSafeRegularDir(dirPath) {
   const resolved = path.resolve(dirPath);
   let stat = null;
@@ -398,22 +498,32 @@ function writeAtomicPidFile(pidFilePath, pid, { checkPosix, currentUid }) {
   return resolvedPath;
 }
 
-function probeLiveSocketListener(socketPath, timeoutMs = 60) {
+function probeLiveSocketListenerStatus(socketPath, timeoutMs = 80) {
   return new Promise((resolve) => {
     let done = false;
-    const sock = net.createConnection({ path: socketPath });
-    const settle = (alive) => {
+    let sock = null;
+    const settle = (status) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      if (!sock.destroyed) sock.destroy();
-      resolve(alive);
+      if (sock && !sock.destroyed) sock.destroy();
+      resolve(status);
     };
-    const timer = setTimeout(() => settle(true), timeoutMs);
+    const timer = setTimeout(() => settle({ alive: true, code: 'ETIMEDOUT' }), timeoutMs);
     timer.unref?.();
-    sock.once('connect', () => settle(true));
-    sock.once('error', () => settle(false));
+    try {
+      sock = net.createConnection({ path: socketPath });
+    } catch (err) {
+      settle({ alive: false, code: err?.code ?? 'EUNKNOWN' });
+      return;
+    }
+    sock.once('connect', () => settle({ alive: true, code: null }));
+    sock.once('error', (err) => settle({ alive: false, code: err?.code ?? 'EUNKNOWN' }));
   });
+}
+
+function probeLiveSocketListener(socketPath, timeoutMs = 80) {
+  return probeLiveSocketListenerStatus(socketPath, timeoutMs).then((status) => status.alive);
 }
 
 function validateSafeGitRefName(ref) {
@@ -961,15 +1071,26 @@ export function createDaemonServer(opts = {}) {
   const checkPosix = paths.platform !== 'win32' || opts.uid !== undefined;
   const currentUid = checkPosix ? resolveCurrentUid(opts) : 0;
 
-  const idleTimeoutMs = opts.idleTimeoutMs ?? DAEMON_IDLE_TIMEOUT_MS;
-  if (typeof idleTimeoutMs !== 'number' || !Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) {
-    throw new RangeError('idleTimeoutMs must be a positive finite number');
+  const idleConfig = resolveServerIdleConfig(opts, paths);
+  const idleTimeoutMs = idleConfig.idleTimeoutMs;
+  if (
+    idleTimeoutMs !== null &&
+    (typeof idleTimeoutMs !== 'number' || !Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0)
+  ) {
+    throw new RangeError('idleTimeoutMs must be a positive finite number or null');
   }
 
   const maxFrameBytes = opts.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
   const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
   const isPidAlive = typeof opts.isPidAlive === 'function' ? opts.isPidAlive : defaultIsPidAlive;
   const maxSecrets = opts.maxSecrets ?? DEFAULT_MAX_SECRETS;
+  const metadataThrottleMs = opts.metadataThrottleMs ?? DAEMON_METADATA_THROTTLE_MS;
+  let activeRequests = 0;
+  let lastActivityAtMs = null;
+  let startedAtIso = null;
+  let lastMetadataWriteAtMs = null;
+  let metadataWriteCount = 0;
+  let idleDisabledWarning = idleConfig.disabled;
 
   const indexCache = new DaemonIndexLruCache({
     maxEntries: opts.maxEntries ?? opts.cacheMaxEntries ?? DEFAULT_CACHE_MAX_ENTRIES,
@@ -1027,6 +1148,10 @@ export function createDaemonServer(opts = {}) {
     return cleared;
   }
 
+  function wipeSecretsVault() {
+    return zeroAndClearAllSecrets();
+  }
+
   function clearIdleTimer() {
     if (idleTimer !== null) {
       clearTimeout(idleTimer);
@@ -1034,13 +1159,76 @@ export function createDaemonServer(opts = {}) {
     }
   }
 
-  function resetIdleTimer() {
+  function computeMetadataRecord() {
+    const lastActivityIso = new Date(lastActivityAtMs ?? nowFn()).toISOString();
+    const expiresAt =
+      idleTimeoutMs === null
+        ? null
+        : new Date((lastActivityAtMs ?? nowFn()) + idleTimeoutMs).toISOString();
+    return {
+      schemaVersion: 1,
+      instance: paths.instance,
+      pid: process.pid,
+      startedAt: startedAtIso,
+      updatedAt: new Date(nowFn()).toISOString(),
+      idleTimeoutMs,
+      lastActivityAt: lastActivityIso,
+      expiresAt,
+    };
+  }
+
+  function writeMetadata(force = false) {
+    if (startedAtIso === null) return false;
+    const nowMs = nowFn();
+    if (
+      !force &&
+      lastMetadataWriteAtMs !== null &&
+      nowMs - lastMetadataWriteAtMs < metadataThrottleMs
+    ) {
+      return false;
+    }
+    try {
+      writeDaemonMetadata(computeMetadataRecord(), {
+        ...opts,
+        home: paths.kbHome,
+        instance: paths.instance,
+        platform: paths.platform,
+        uid: checkPosix ? currentUid : undefined,
+      });
+      lastMetadataWriteAtMs = nowMs;
+      metadataWriteCount += 1;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function scheduleIdleTimer() {
     clearIdleTimer();
-    if (!running) return;
+    if (!running || idleTimeoutMs === null) return;
+    const nowMs = nowFn();
+    const elapsed = nowMs - (lastActivityAtMs ?? nowMs);
+    const remaining = Math.max(1, idleTimeoutMs - elapsed);
     idleTimer = setTimeout(() => {
+      if (!running) return;
+      if (activeRequests > 0) {
+        scheduleIdleTimer();
+        return;
+      }
+      const current = nowFn();
+      if (current - (lastActivityAtMs ?? current) < idleTimeoutMs) {
+        scheduleIdleTimer();
+        return;
+      }
       void stopInternal('idle');
-    }, idleTimeoutMs);
+    }, remaining);
     idleTimer.unref?.();
+  }
+
+  function resetIdleTimer() {
+    lastActivityAtMs = nowFn();
+    scheduleIdleTimer();
+    writeMetadata(false);
   }
 
   async function inspectAndAcquirePidLock() {
@@ -1058,6 +1246,7 @@ export function createDaemonServer(opts = {}) {
 
     let stalePidDetected = false;
     let stalePidValue = null;
+    let pidLive = false;
 
     if (stat !== null) {
       if (stat.isSymbolicLink()) {
@@ -1088,16 +1277,9 @@ export function createDaemonServer(opts = {}) {
 
       const rawPidText = fs.readFileSync(resolvedPidPath, 'utf8').trim();
       const parsedPid = /^\d+$/.test(rawPidText) ? Number.parseInt(rawPidText, 10) : Number.NaN;
-
-      if (Number.isInteger(parsedPid) && parsedPid > 0 && isPidAlive(parsedPid)) {
-        throw new DaemonRequestError(`kb-daemon is already running with PID ${parsedPid}`, {
-          code: 'KB_DAEMON_ALREADY_RUNNING',
-        });
-      }
-
-      // The PID file is stale, but that alone does NOT prove the daemon is gone (the PID may have
-      // been mis-recorded or recycled while a live listener still owns the endpoint). Nothing is
-      // unlinked until the listener probe below confirms there is no live daemon.
+      pidLive = Number.isInteger(parsedPid) && parsedPid > 0 && isPidAlive(parsedPid);
+      // PID liveness alone never authorizes unlinking a live endpoint. The endpoint probe below
+      // is authoritative; ECONNREFUSED wins over a stale/recycled PID.
       stalePidDetected = true;
       stalePidValue = Number.isInteger(parsedPid) ? parsedPid : -1;
     }
@@ -1130,17 +1312,29 @@ export function createDaemonServer(opts = {}) {
           );
         }
 
-        const listenerAlive = await probeLiveSocketListener(resolvedSock);
-        if (listenerAlive) {
+        const probe = await probeLiveSocketListenerStatus(resolvedSock);
+        if (probe.alive) {
           throw new DaemonRequestError('An active kb-daemon listener is already bound to socket', {
-            code: 'KB_DAEMON_ALREADY_RUNNING',
+            code: E_ALREADY_RUNNING,
           });
         }
+        if (probe.code !== 'ECONNREFUSED') {
+          throw new DaemonRequestError(
+            `Existing socket probe did not return ECONNREFUSED (received ${String(probe.code)})`,
+            { code: 'KB_DAEMON_SOCKET_PROBE_UNSAFE' }
+          );
+        }
 
+        // ECONNREFUSED plus lstat-verified socket (isSocket, !isSymbolicLink, matching UID) is
+        // authoritative: unlink the dead socket exactly once and let listen() bind freshly.
         safeUnlinkNonSymlinkFile(resolvedSock, {
           allowSocket: true,
           uid: currentUid,
           checkPosix,
+        });
+      } else if (pidLive) {
+        throw new DaemonRequestError('kb-daemon is already running', {
+          code: E_ALREADY_RUNNING,
         });
       }
     } else {
@@ -1150,7 +1344,7 @@ export function createDaemonServer(opts = {}) {
         const listenerAlive = await probeLiveSocketListener(paths.pipePath);
         if (listenerAlive) {
           throw new DaemonRequestError('An active kb-daemon listener is already bound to pipe', {
-            code: 'KB_DAEMON_ALREADY_RUNNING',
+            code: E_ALREADY_RUNNING,
           });
         }
       }
@@ -1223,10 +1417,20 @@ export function createDaemonServer(opts = {}) {
         return {
           ok: true,
           status: 'healthy',
+          instance: paths.instance,
           pid: process.pid,
           transport: paths.transport,
+          socketPath: paths.socketPath,
           uptimeMs: startedAtMs !== null ? Math.max(0, nowFn() - startedAtMs) : 0,
           idleTimeoutMs,
+          idleDisabledWarning,
+          activeRequests,
+          lastActivityAt:
+            lastActivityAtMs !== null ? new Date(lastActivityAtMs).toISOString() : null,
+          expiresAt:
+            idleTimeoutMs === null || lastActivityAtMs === null
+              ? null
+              : new Date(lastActivityAtMs + idleTimeoutMs).toISOString(),
           maxOldSpaceMb: DAEMON_MAX_OLD_SPACE_MB,
           cache: indexCache.stats(),
         };
@@ -1354,8 +1558,7 @@ export function createDaemonServer(opts = {}) {
           });
         }
 
-        let expiresAt = null;
-        let ttlMs = null;
+        let ttlMs = VAULT_AUTO_LOCK_MS;
         if (params.ttlMs !== undefined && params.ttlMs !== null) {
           if (
             typeof params.ttlMs !== 'number' ||
@@ -1367,8 +1570,8 @@ export function createDaemonServer(opts = {}) {
             });
           }
           ttlMs = params.ttlMs;
-          expiresAt = nowFn() + ttlMs;
         }
+        const expiresAt = nowFn() + ttlMs;
 
         if (secretVault.has(ref)) {
           zeroAndDeleteSecret(ref);
@@ -1380,13 +1583,10 @@ export function createDaemonServer(opts = {}) {
         }
 
         const secretBuf = Buffer.from(secretValue, 'utf8');
-        let timer = null;
-        if (ttlMs !== null) {
-          timer = setTimeout(() => {
-            zeroAndDeleteSecret(ref);
-          }, ttlMs);
-          timer.unref?.();
-        }
+        const timer = setTimeout(() => {
+          zeroAndDeleteSecret(ref);
+        }, ttlMs);
+        timer.unref?.();
 
         secretVault.set(ref, {
           buf: secretBuf,
@@ -1456,6 +1656,18 @@ export function createDaemonServer(opts = {}) {
   }
 
   async function handleIpcFrame(frame) {
+    activeRequests += 1;
+    try {
+      return await handleIpcFrameInner(frame);
+    } finally {
+      activeRequests = Math.max(0, activeRequests - 1);
+      if (running && activeRequests === 0 && idleTimeoutMs !== null) {
+        scheduleIdleTimer();
+      }
+    }
+  }
+
+  async function handleIpcFrameInner(frame) {
     const reqId = frame.id ?? null;
 
     if (!running || activeToken === null) {
@@ -1600,6 +1812,28 @@ export function createDaemonServer(opts = {}) {
     } catch {
       // Ignore if already removed
     }
+
+    try {
+      const resolvedMeta = path.resolve(paths.metadataFile);
+      const metaStat = fs.lstatSync(resolvedMeta);
+      if (!metaStat.isSymbolicLink() && metaStat.isFile()) {
+        if (startedAtIso !== null) {
+          const rows = parseJsonl(fs.readFileSync(resolvedMeta, 'utf8'));
+          const row = rows[0];
+          if (
+            rows.length === 1 &&
+            row &&
+            row.instance === paths.instance &&
+            row.pid === process.pid &&
+            row.startedAt === startedAtIso
+          ) {
+            fs.unlinkSync(resolvedMeta);
+          }
+        }
+      }
+    } catch {
+      // Ignore if metadata is already removed or belongs to a successor
+    }
   }
 
   async function stopInternal(reason = 'shutdown') {
@@ -1612,7 +1846,7 @@ export function createDaemonServer(opts = {}) {
       running = false;
       clearIdleTimer();
 
-      zeroAndClearAllSecrets();
+      wipeSecretsVault();
       indexCache.clear();
       refChecker.clear();
       // Hand the token to cleanup before clearing it so ownership can be proven.
@@ -1643,10 +1877,49 @@ export function createDaemonServer(opts = {}) {
     return stoppingPromise;
   }
 
+  async function detectLiveLegacyEndpoint() {
+    const legacyPath = detectLegacySocketPath({
+      home: paths.kbHome,
+      platform: paths.platform,
+      uid: opts.uid,
+      tmpRoot: opts.tmpRoot,
+      username: opts.username,
+      env: opts.env,
+    });
+    if (legacyPath === paths.socketPath) return;
+    if (paths.transport === 'unix-socket') {
+      let stat = null;
+      try {
+        stat = fs.lstatSync(legacyPath);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err;
+      }
+      if (stat === null || stat.isSymbolicLink() || !stat.isSocket()) return;
+      if (checkPosix && stat.uid !== currentUid) return;
+      const probe = await probeLiveSocketListenerStatus(legacyPath);
+      if (probe.alive) {
+        throw new DaemonRequestError(
+          'A live legacy kb-daemon socket was detected. Stop and replace the legacy daemon before starting this instance.',
+          { code: 'KB_DAEMON_LEGACY_CONFLICT' }
+        );
+      }
+      return;
+    }
+    if (process.platform === 'win32') {
+      const probe = await probeLiveSocketListenerStatus(legacyPath);
+      if (probe.alive) {
+        throw new DaemonRequestError(
+          'A live legacy kb-daemon Named Pipe was detected. Stop and replace the legacy daemon before starting this instance.',
+          { code: 'KB_DAEMON_LEGACY_CONFLICT' }
+        );
+      }
+    }
+  }
+
   async function start() {
     if (running) {
       throw new DaemonRequestError('Daemon server instance is already running', {
-        code: 'KB_DAEMON_ALREADY_RUNNING',
+        code: E_ALREADY_RUNNING,
       });
     }
 
@@ -1670,11 +1943,20 @@ export function createDaemonServer(opts = {}) {
       exitResolve = resolve;
     });
 
+    await detectLiveLegacyEndpoint();
+    ensureInstanceStorage({
+      ...opts,
+      home: paths.kbHome,
+      instance: paths.instance,
+      platform: paths.platform,
+      uid: opts.uid,
+    });
     await inspectAndAcquirePidLock();
 
     // The token this instance wrote (null until writeDaemonTokenFile succeeds); cleanup only
     // removes runtime files it can prove this instance owns.
     let ownedToken = null;
+    let suppressCleanup = false;
     try {
       const token = opts.token ?? generateDaemonToken();
       writeDaemonTokenFile(paths.tokenFile, token, {
@@ -1688,13 +1970,64 @@ export function createDaemonServer(opts = {}) {
         verifySafeSocketDir(paths.dir, { uid: currentUid });
       }
 
-      ipcServer = createIpcNetServer({
-        endpointPath: paths.socketPath,
-        maxFrameBytes,
-        onRequest: handleIpcFrame,
-      });
-
-      await ipcServer.listen();
+      let listenRetried = false;
+      for (;;) {
+        ipcServer = createIpcNetServer({
+          endpointPath: paths.socketPath,
+          maxFrameBytes,
+          onRequest: handleIpcFrame,
+        });
+        try {
+          await ipcServer.listen();
+          break;
+        } catch (listenErr) {
+          if (ipcServer !== null) {
+            try {
+              await ipcServer.close();
+            } catch {
+              // Ignore close failure while probing EADDRINUSE
+            }
+            ipcServer = null;
+          }
+          if (
+            listenErr &&
+            listenErr.code === 'EADDRINUSE' &&
+            paths.transport === 'unix-socket' &&
+            !listenRetried
+          ) {
+            listenRetried = true;
+            const probe = await probeLiveSocketListenerStatus(paths.socketPath);
+            if (probe.alive) {
+              suppressCleanup = true;
+              throw new DaemonRequestError(
+                'An active kb-daemon listener is already bound to socket',
+                { code: E_ALREADY_RUNNING }
+              );
+            }
+            if (probe.code !== 'ECONNREFUSED') {
+              suppressCleanup = true;
+              throw new DaemonRequestError(
+                `Existing socket probe did not return ECONNREFUSED (received ${String(probe.code)})`,
+                { code: 'KB_DAEMON_SOCKET_PROBE_UNSAFE' }
+              );
+            }
+            safeUnlinkNonSymlinkFile(paths.socketPath, {
+              allowSocket: true,
+              uid: currentUid,
+              checkPosix,
+            });
+            continue;
+          }
+          if (listenErr && listenErr.code === 'EADDRINUSE') {
+            suppressCleanup = true;
+            throw new DaemonRequestError(
+              'An active kb-daemon listener is already bound to socket',
+              { code: E_ALREADY_RUNNING }
+            );
+          }
+          throw listenErr;
+        }
+      }
 
       if (paths.transport === 'unix-socket') {
         // Capture the identity of the socket we just bound so cleanup can prove ownership.
@@ -1721,16 +2054,22 @@ export function createDaemonServer(opts = {}) {
       }
 
       startedAtMs = nowFn();
+      startedAtIso = new Date(startedAtMs).toISOString();
+      lastActivityAtMs = startedAtMs;
+      lastMetadataWriteAtMs = null;
       running = true;
-      resetIdleTimer();
+      scheduleIdleTimer();
+      writeMetadata(true);
 
       return {
         pid: process.pid,
+        instance: paths.instance,
         transport: paths.transport,
         dir: paths.dir,
         socketPath: paths.socketPath,
         tokenFile: paths.tokenFile,
         pidFile: paths.pidFile,
+        metadataFile: paths.metadataFile,
         stalePidCleaned,
       };
     } catch (err) {
@@ -1743,9 +2082,11 @@ export function createDaemonServer(opts = {}) {
         }
         ipcServer = null;
       }
-      // Single ownership-proven rollback: token only if still ours, socket only if bound by us,
-      // PID only if it still names this process.
-      cleanupRuntimeFiles({ ownedToken });
+      if (!suppressCleanup) {
+        // Single ownership-proven rollback: token only if still ours, socket only if bound by us,
+        // PID only if it still names this process.
+        cleanupRuntimeFiles({ ownedToken });
+      }
       throw err;
     }
   }
@@ -1773,6 +2114,21 @@ export function createDaemonServer(opts = {}) {
     },
     get stalePidCleaned() {
       return stalePidCleaned;
+    },
+    get activeRequests() {
+      return activeRequests;
+    },
+    get idleTimeoutMs() {
+      return idleTimeoutMs;
+    },
+    get idleDisabledWarning() {
+      return idleDisabledWarning;
+    },
+    get metadataWriteCount() {
+      return metadataWriteCount;
+    },
+    get vaultSize() {
+      return secretVault.size;
     },
     cacheStats() {
       return indexCache.stats();

@@ -96,6 +96,7 @@ test('SEC-P1-04: zero TCP listeners and zero loopback/wildcard IPv4 literals in 
   assert.deepEqual(daemonFiles, [
     'client.mjs',
     'ipc-transport.mjs',
+    'registry.mjs',
     'server.mjs',
     'token-auth.mjs',
   ]);
@@ -973,7 +974,7 @@ test('SEC-P1-04: stale PID file + live listener never deletes the live daemon\'s
       const intruder = createDaemonServer({ kbHome, tmpRoot });
       await assert.rejects(
         () => intruder.start(),
-        (err) => err.code === 'KB_DAEMON_ALREADY_RUNNING'
+        (err) => err.code === 'E_ALREADY_RUNNING'
       );
       assert.equal(intruder.running, false);
       assert.equal(
@@ -996,7 +997,7 @@ test('SEC-P1-04: stale PID file + live listener never deletes the live daemon\'s
       const intruder2 = createDaemonServer({ kbHome, tmpRoot });
       await assert.rejects(
         () => intruder2.start(),
-        (err) => err.code === 'KB_DAEMON_ALREADY_RUNNING'
+        (err) => err.code === 'E_ALREADY_RUNNING'
       );
       assert.equal(fs.readFileSync(paths.tokenFile, 'utf8').trim(), liveToken);
 
@@ -1005,7 +1006,7 @@ test('SEC-P1-04: stale PID file + live listener never deletes the live daemon\'s
       const intruder3 = createDaemonServer({ kbHome, tmpRoot });
       await assert.rejects(
         () => intruder3.start(),
-        (err) => err.code === 'KB_DAEMON_ALREADY_RUNNING'
+        (err) => err.code === 'E_ALREADY_RUNNING'
       );
       assert.equal(fs.readFileSync(paths.tokenFile, 'utf8').trim(), liveToken);
 
