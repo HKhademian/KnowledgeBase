@@ -991,6 +991,68 @@ export function pinSource(id, pinnedRef, opts = {}) {
   };
 }
 
+const UPDATABLE_SOURCE_FIELDS = new Set(['label', 'tags', 'timeoutMs', 'pinnedRef', 'enabled']);
+
+export function updateSource(id, patch, opts = {}) {
+  if (typeof id !== 'string' || id.length === 0) {
+    throw new RegistryError('Source id must be a non-empty string', {
+      code: 'KB_REGISTRY_INVALID_ID',
+    });
+  }
+  if (!isPlainObject(patch)) {
+    throw new RegistryError('updateSource patch must be a plain object', {
+      code: 'KB_REGISTRY_INVALID_ARGUMENT',
+    });
+  }
+  assertNoSecretFields(patch);
+  for (const key of Object.keys(patch)) {
+    if (!UPDATABLE_SOURCE_FIELDS.has(key)) {
+      throw new RegistryError(
+        `Source field '${key}' cannot be modified via updateSource (allowed: label, tags, timeoutMs, pinnedRef, enabled)`,
+        { code: 'KB_REGISTRY_INVALID_ARGUMENT' }
+      );
+    }
+  }
+  const existing = readSources(opts);
+  const idx = existing.findIndex((item) => item.id === id);
+  if (idx === -1) {
+    throw new RegistryError(`Source '${id}' not found`, {
+      code: 'KB_SOURCE_NOT_FOUND',
+    });
+  }
+  const next = { ...existing[idx] };
+  if (Object.prototype.hasOwnProperty.call(patch, 'label')) {
+    if (patch.label === null) {
+      delete next.label;
+    } else {
+      next.label = patch.label;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'tags')) {
+    next.tags = Array.isArray(patch.tags) ? [...patch.tags] : patch.tags;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'timeoutMs')) {
+    if (patch.timeoutMs === null) {
+      delete next.timeoutMs;
+    } else {
+      next.timeoutMs = patch.timeoutMs;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'pinnedRef')) {
+    next.pinnedRef = patch.pinnedRef;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'enabled')) {
+    next.enabled = patch.enabled;
+  }
+  const updated = validateSourceRecord(next);
+  existing[idx] = updated;
+  const written = writeSources(existing, opts);
+  return {
+    source: cloneRecord(updated),
+    sources: written,
+  };
+}
+
 export function readEndpoints(opts = {}) {
   return readRegistryFile(endpointsFilePath(opts), 'endpoint', validateEndpointRecord);
 }

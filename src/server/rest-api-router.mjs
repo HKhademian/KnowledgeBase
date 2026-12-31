@@ -869,12 +869,16 @@ export function createRestApiRouter(opts = {}) {
       });
     }
 
+    const expectedSha256 = body.expectedSha256;
+    const ifAbsent = body.ifAbsent === true;
     const canonicalArgs = {
       principalId: caller.principalId,
       packId,
       entryId,
       meta: savedMeta,
       bodyMd: body.bodyMd,
+      ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+      ...(ifAbsent ? { ifAbsent: true } : {}),
     };
 
     if (body.dryRun === true) {
@@ -883,6 +887,29 @@ export function createRestApiRouter(opts = {}) {
         includeBody: false,
         includeTombstoned: true,
       });
+      const existingRow = existing[0] && !existing[0].tombstoned ? existing[0] : null;
+      const currentSha = existingRow?.meta?.sha256 ?? null;
+      if (ifAbsent && currentSha !== null) {
+        throw new RestApiError('Entry already exists (--if-absent rejected overwrite)', {
+          code: 'KB_ENTRY_CONFLICT',
+          statusCode: 409,
+        });
+      }
+      if (
+        expectedSha256 !== undefined &&
+        ((expectedSha256 === null && currentSha !== null) ||
+          (typeof expectedSha256 === 'string' &&
+            expectedSha256.length > 0 &&
+            currentSha !== expectedSha256.toLowerCase()))
+      ) {
+        throw new RestApiError(
+          `Entry conflict: expected sha256 '${expectedSha256 ?? 'null'}', found '${currentSha ?? 'absent'}'`,
+          {
+            code: 'KB_ENTRY_CONFLICT',
+            statusCode: 409,
+          }
+        );
+      }
       const issued = mutationWall.issueDryRunToken('pack.entry.save', canonicalArgs);
       sendJson(res, 200, {
         dryRun: true,
@@ -911,6 +938,33 @@ export function createRestApiRouter(opts = {}) {
       includeBody: true,
       includeTombstoned: true,
     });
+    const existingTarget = existingRows.find((row) => row.entryId === entryId && !row.tombstoned);
+    const currentSha256 = existingTarget?.meta?.sha256 ?? null;
+    if (ifAbsent && currentSha256 !== null) {
+      throw new RestApiError('Entry already exists (--if-absent rejected overwrite)', {
+        code: 'KB_ENTRY_CONFLICT',
+        statusCode: 409,
+      });
+    }
+    if (expectedSha256 === null && currentSha256 !== null) {
+      throw new RestApiError('Entry already exists (expectedSha256 null conflict)', {
+        code: 'KB_ENTRY_CONFLICT',
+        statusCode: 409,
+      });
+    }
+    if (
+      typeof expectedSha256 === 'string' &&
+      expectedSha256.length > 0 &&
+      currentSha256 !== expectedSha256.toLowerCase()
+    ) {
+      throw new RestApiError(
+        `Entry conflict: expected sha256 '${expectedSha256.toLowerCase()}', found '${currentSha256 ?? 'absent'}'`,
+        {
+          code: 'KB_ENTRY_CONFLICT',
+          statusCode: 409,
+        }
+      );
+    }
     const existingEdges = await storage.readEdges(packId, head.activeSha);
 
     const rowMap = new Map();

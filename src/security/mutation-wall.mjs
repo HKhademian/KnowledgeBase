@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { extractOrigin } from './ssrf-guard.mjs';
 
 const DEFAULT_DRY_RUN_TTL_MS = 5 * 60 * 1000;
@@ -386,4 +388,94 @@ export function validateAntiCsrf({
     method: normalizedMethod,
     origin: normalizedOrigin,
   };
+}
+
+function sleepSyncOrAsync(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function withOuterLock(lockPath, fn, opts = {}) {
+  if (typeof lockPath !== 'string' || lockPath.trim().length === 0 || lockPath.includes('\0')) {
+    throw new MutationWallError('withOuterLock requires a valid lock file path', {
+      code: 'KB_LOCK_INVALID_PATH',
+    });
+  }
+  if (typeof fn !== 'function') {
+    throw new MutationWallError('withOuterLock requires a callback function', {
+      code: 'KB_LOCK_INVALID_FN',
+    });
+  }
+
+  const fsImpl = opts.fs ?? fs;
+  const timeoutMs = opts.timeoutMs ?? 5_000;
+  const retryMs = opts.retryMs ?? 15;
+  const resolvedLock = path.resolve(lockPath);
+  const lockDir = path.dirname(resolvedLock);
+
+  fsImpl.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  const dirStat = fsImpl.lstatSync(lockDir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new MutationWallError('Outer lock directory must be a real directory, not a symlink', {
+      code: 'KB_SYMLINK_REJECTED',
+    });
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const lockPayload = `${JSON.stringify({ pid: process.pid, nonce, acquiredAt: new Date().toISOString() })}\n`;
+  let acquired = false;
+
+  while (!acquired) {
+    try {
+      const existing = fsImpl.lstatSync(resolvedLock);
+      if (existing.isSymbolicLink()) {
+        throw new MutationWallError('Outer lock path must not be a symbolic link', {
+          code: 'KB_SYMLINK_REJECTED',
+        });
+      }
+    } catch (err) {
+      if (err instanceof MutationWallError) throw err;
+      if (!err || err.code !== 'ENOENT') throw err;
+    }
+
+    try {
+      const fd = fsImpl.openSync(resolvedLock, 'wx', 0o600);
+      try {
+        fsImpl.writeFileSync(fd, lockPayload, 'utf8');
+        if (typeof fsImpl.fsyncSync === 'function') {
+          fsImpl.fsyncSync(fd);
+        }
+      } finally {
+        fsImpl.closeSync(fd);
+      }
+      acquired = true;
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        if (Date.now() >= deadline) {
+          throw new MutationWallError(`Timed out acquiring outer lock '${resolvedLock}'`, {
+            code: 'KB_OUTER_LOCK_TIMEOUT',
+          });
+        }
+        await sleepSyncOrAsync(retryMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  try {
+    return await fn({ lockPath: resolvedLock, nonce });
+  } finally {
+    try {
+      const st = fsImpl.lstatSync(resolvedLock);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        const current = fsImpl.readFileSync(resolvedLock, 'utf8');
+        if (current.includes(nonce)) {
+          fsImpl.unlinkSync(resolvedLock);
+        }
+      }
+    } catch {
+      // Best-effort release when lock was already cleaned up
+    }
+  }
 }

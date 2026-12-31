@@ -723,6 +723,12 @@ function validateNode(schema, value, pointer, errors, ctx = { persisted: false }
           message: `transport '${value.transport}' is incompatible with backend '${value.backend}'`,
         });
       }
+      if (value.transport === 'static-http' && value.mode === 'rw') {
+        errors.push({
+          path: `${pointer}.mode`,
+          message: "transport 'static-http' is read-only and does not support mode 'rw'",
+        });
+      }
     }
   }
 }

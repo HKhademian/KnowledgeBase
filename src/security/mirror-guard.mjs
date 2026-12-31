@@ -174,6 +174,131 @@ export function assertMirrorDeletable(targetPath, opts = {}) {
   };
 }
 
+export function listMirrors(opts = {}) {
+  const mirrorsRoot = path.resolve(mirrorsRootPath(opts));
+  let rootStat;
+  try {
+    rootStat = fs.lstatSync(mirrorsRoot);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return [];
+    }
+    throw new MirrorGuardError(`Unable to inspect mirrors root: ${err.message}`, {
+      code: 'KB_MIRROR_INVALID_PATH',
+      cause: err,
+    });
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new MirrorGuardError('Mirrors root must be a real directory, not a symlink', {
+      code: 'KB_MIRROR_SYMLINK',
+    });
+  }
+
+  const realMirrorsRoot = fs.realpathSync(mirrorsRoot);
+  const names = fs.readdirSync(realMirrorsRoot).sort();
+  const entries = [];
+  for (const name of names) {
+    const candidate = path.join(realMirrorsRoot, name);
+    let stat;
+    try {
+      stat = fs.lstatSync(candidate);
+    } catch {
+      continue;
+    }
+    const isSymlink = stat.isSymbolicLink();
+    const isDirectory = !isSymlink && stat.isDirectory();
+    const validName = SHA256_HEX_RE.test(name);
+    entries.push({
+      name,
+      path: candidate,
+      mirrorId: validName ? name : null,
+      isSymlink,
+      isDirectory,
+      valid: isDirectory && validName,
+    });
+  }
+  return entries;
+}
+
+export function pruneOrphanMirrors(liveSources, opts = {}) {
+  const mirrorsRoot = path.resolve(mirrorsRootPath(opts));
+  const liveIds = new Set();
+  if (liveSources instanceof Set) {
+    for (const id of liveSources) {
+      if (typeof id === 'string' && SHA256_HEX_RE.test(id)) {
+        liveIds.add(id);
+      }
+    }
+  } else if (Array.isArray(liveSources)) {
+    for (const src of liveSources) {
+      if (!src || typeof src !== 'object') continue;
+      if (src.transport !== 'git-remote' || typeof src.uri !== 'string' || src.uri.length === 0) {
+        continue;
+      }
+      const key = src.id ? `${src.id}:${src.uri}` : src.uri;
+      liveIds.add(path.basename(resolveMirrorPath(key, opts)));
+    }
+  } else {
+    throw new MirrorGuardError('pruneOrphanMirrors requires an array of sources or Set of mirror IDs', {
+      code: 'KB_MIRROR_INVALID_KEY',
+    });
+  }
+
+  const dryRun = opts.dryRun === true;
+  const pruned = [];
+  const kept = [];
+  const skipped = [];
+
+  for (const entry of listMirrors(opts)) {
+    if (!entry.valid) {
+      skipped.push({
+        name: entry.name,
+        path: entry.path,
+        reason: entry.isSymlink ? 'symlink_rejected' : 'invalid_name',
+      });
+      continue;
+    }
+    if (liveIds.has(entry.mirrorId)) {
+      kept.push({
+        mirrorId: entry.mirrorId,
+        path: entry.path,
+      });
+      continue;
+    }
+    if (dryRun) {
+      pruned.push({
+        mirrorId: entry.mirrorId,
+        path: entry.path,
+        removed: false,
+        dryRun: true,
+      });
+      continue;
+    }
+    try {
+      const removed = removeMirrorSafely(entry.path, opts);
+      pruned.push({
+        mirrorId: removed.mirrorId,
+        path: removed.path,
+        removed: removed.removed === true,
+      });
+    } catch (err) {
+      skipped.push({
+        name: entry.name,
+        path: entry.path,
+        reason: typeof err?.code === 'string' ? err.code : 'KB_MIRROR_GUARD_ERROR',
+      });
+    }
+  }
+
+  return {
+    mirrorsRoot,
+    dryRun,
+    pruned,
+    kept,
+    skipped,
+  };
+}
+
 export function removeMirrorSafely(targetPath, opts = {}) {
   const verified = assertMirrorDeletable(targetPath, opts);
   fs.rmSync(verified.realTarget, { recursive: true, force: false });

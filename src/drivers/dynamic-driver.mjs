@@ -195,8 +195,9 @@ export function createDynamicDriver(source, opts = {}) {
     } catch {
       // Ignore parse failure
     }
+    const defaultCode = response.status === 409 ? 'KB_ENTRY_CONFLICT' : 'KB_HTTP_ERROR';
     throw new DriverError(errPayload?.error || `${fallbackMessage} (status ${response.status})`, {
-      code: errPayload?.code || 'KB_HTTP_ERROR',
+      code: errPayload?.code || defaultCode,
       statusCode: response.status,
     });
   }
@@ -551,6 +552,8 @@ export function createDynamicDriver(source, opts = {}) {
       meta: pinnedMeta,
       bodyMd: entry.bodyMd ?? '',
       ...(entry.path !== undefined ? { path: entry.path } : {}),
+      ...(saveOpts.expectedSha256 !== undefined ? { expectedSha256: saveOpts.expectedSha256 } : {}),
+      ...(saveOpts.ifAbsent === true ? { ifAbsent: true } : {}),
       ...(isDryRun ? { dryRun: true } : { dryRunToken }),
     };
 

@@ -37,6 +37,7 @@ import {
   readSources,
   removeSource,
   toggleSource,
+  updateSource,
   upsertSource,
 } from '../config/registries.mjs';
 import { wrapUntrustedEntry } from '../pack/envelope.mjs';
@@ -52,7 +53,7 @@ import {
 import { initLocalBareRepo } from '../drivers/git-driver.mjs';
 import { assertNoPrototypeKeys, validateSourceConfig } from '../drivers/normalize.mjs';
 import { runHardenedGit } from '../security/git-runner.mjs';
-import { removeMirrorSafely, resolveMirrorPath } from '../security/mirror-guard.mjs';
+import { assertMirrorDeletable, removeMirrorSafely, resolveMirrorPath } from '../security/mirror-guard.mjs';
 import { extractOrigin } from '../security/ssrf-guard.mjs';
 import { TokenWall, TokenWallError, runGuardedMutation } from './token-wall.mjs';
 import {
@@ -256,6 +257,7 @@ export const CORE_MCP_TOOLS = Object.freeze([
     timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
     pinnedRef: Object.freeze({ oneOf: Object.freeze([SAFE_REF, Object.freeze({ type: 'null' })]) }),
     enabled: { type: 'boolean' },
+    ...DRY_RUN_PROPS,
   }, ['id']),
   defineTool('kb_source_doctor', 'Check source health.', { id: SOURCE_ID_PROP }, ['id']),
   defineTool(
@@ -293,6 +295,8 @@ export const CORE_MCP_TOOLS = Object.freeze([
       updatedAt: { type: 'string', format: 'date-time' },
       path: { type: 'string' },
       branch: { type: 'string' },
+      ifSha256: { type: 'string' },
+      ifAbsent: { type: 'boolean' },
       ...DRY_RUN_PROPS,
     },
     ['sourceId', 'entryId', 'title', 'category', 'bodyMd']
@@ -1427,49 +1431,173 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_source_update(args) {
+    if (args.dryRun === true && args.dryRunToken !== undefined && args.dryRunToken !== null) {
+      throw new TokenWallError('dryRun preview must not carry a dryRunToken', {
+        code: 'KB_TOKEN_INVALID_REQUEST',
+      });
+    }
     const existing = requireSource(args.id);
-    const next = { ...existing };
-    if (args.label !== undefined) next.label = args.label;
-    if (Array.isArray(args.tags)) next.tags = [...args.tags];
-    if (args.timeoutMs !== undefined) next.timeoutMs = args.timeoutMs;
-    if (args.enabled !== undefined) next.enabled = args.enabled;
+    const remote = isRemoteSource(existing);
+    if (remote && args.dryRun !== true) {
+      wall.precheck(args.dryRunToken, 'kb_source_update', { sourceId: existing.id });
+    }
+    const patch = {};
+    if (args.label !== undefined) patch.label = args.label;
+    if (Array.isArray(args.tags)) patch.tags = [...args.tags];
+    if (args.timeoutMs !== undefined) patch.timeoutMs = args.timeoutMs;
+    if (args.enabled !== undefined) patch.enabled = args.enabled;
     if (args.pinnedRef !== undefined) {
       if (args.pinnedRef !== null && !isSafeGitRef(args.pinnedRef)) {
         throw new ToolError(`pinnedRef '${args.pinnedRef}' is not a safe Git ref`, { code: 'KB_GIT_INVALID_REF' });
       }
-      next.pinnedRef = args.pinnedRef;
+      patch.pinnedRef = args.pinnedRef;
     }
-    validateSourceConfig(next, {
-      expectedBackend: next.backend,
-      allowedTransports: BACKEND_TRANSPORT_MAP[next.backend],
+    const candidate = { ...existing, ...patch };
+    validateSourceConfig(candidate, {
+      expectedBackend: candidate.backend,
+      allowedTransports: BACKEND_TRANSPORT_MAP[candidate.backend],
     });
-    assertValidSchema('source', next);
-    const updated = upsertSource(next, homeOpts);
-    factory.invalidate(args.id);
-    return { ok: true, source: updated.source };
+    assertValidSchema('source', candidate);
+    return runGuardedMutation({
+      wall,
+      operation: 'kb_source_update',
+      args,
+      boundArgs: { id: existing.id, patch },
+      required: remote,
+      preview: async () => ({
+        attachments: { sourceId: existing.id },
+        sourceId: existing.id,
+        remote,
+        before: {
+          label: existing.label ?? null,
+          tags: existing.tags ?? [],
+          timeoutMs: existing.timeoutMs ?? null,
+          pinnedRef: existing.pinnedRef ?? null,
+          enabled: existing.enabled,
+        },
+        patch,
+        effects: ['updates source metadata in sources.jsonl (0600)'],
+      }),
+      commit: async () => {
+        const updated = updateSource(existing.id, patch, homeOpts);
+        factory.invalidate(args.id);
+        return { ok: true, source: updated.source };
+      },
+    });
   }
 
   async function kb_source_doctor(args) {
     const source = requireSource(args.id);
     const checks = [];
+
+    const schemaRes = validateSchema('source', source);
+    checks.push({
+      name: 'config',
+      ok: schemaRes.ok,
+      ...(schemaRes.ok
+        ? { packId: source.packId ?? null, enabled: source.enabled !== false }
+        : {
+            code: 'KB_VALIDATION_ERROR',
+            message: schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; '),
+          }),
+    });
+
+    if (source.pinnedRef !== null && source.pinnedRef !== undefined && !isSafeGitRef(source.pinnedRef)) {
+      checks.push({
+        name: 'pinnedRef',
+        ok: false,
+        code: 'KB_GIT_INVALID_REF',
+        message: `pinnedRef '${source.pinnedRef}' is not a safe Git ref`,
+      });
+    } else {
+      checks.push({ name: 'pinnedRef', ok: true, pinnedRef: source.pinnedRef ?? null });
+    }
+
     try {
-      const driver = driverFor(source);
-      const manifest = await driver.getManifest();
-      checks.push({ name: 'manifest', ok: true, packId: manifest.packId });
-      const head = await driver.getHead();
-      checks.push({ name: 'head', ok: true, activeSha: head.activeSha });
+      if (source.transport === 'static-fs' || source.transport === 'git-local') {
+        const dir = validateLocalDirectory(source.uri, { label: `${source.transport} source uri` });
+        checks.push({ name: 'transport', ok: true, path: dir.realPath, mode: source.mode });
+      } else if (source.transport === 'static-http' && source.mode === 'rw') {
+        checks.push({
+          name: 'transport',
+          ok: false,
+          code: 'KB_DRIVER_READ_ONLY',
+          message: "transport 'static-http' does not support mode 'rw'",
+        });
+      } else {
+        const origin = extractOrigin(source.uri);
+        checks.push({ name: 'transport', ok: true, origin, mode: source.mode });
+      }
     } catch (err) {
       checks.push({
-        name: 'manifest',
+        name: 'transport',
         ok: false,
         code: typeof err?.code === 'string' ? err.code : 'KB_SOURCE_DOCTOR_FAILED',
         message: String(err?.message ?? err),
       });
     }
+
+    if (source.transport === 'git-remote') {
+      const mPath = mirrorPathFor(source);
+      let stat = null;
+      try {
+        stat = fs.lstatSync(mPath);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') stat = null;
+      }
+      if (stat === null) {
+        checks.push({ name: 'mirror', ok: true, state: 'absent', path: mPath });
+      } else {
+        try {
+          const verified = assertMirrorDeletable(mPath, homeOpts);
+          checks.push({ name: 'mirror', ok: true, state: 'contained', mirrorId: verified.mirrorId });
+        } catch (err) {
+          checks.push({
+            name: 'mirror',
+            ok: false,
+            code: typeof err?.code === 'string' ? err.code : 'KB_MIRROR_GUARD_ERROR',
+            message: String(err?.message ?? err),
+          });
+        }
+      }
+    }
+
+    if (source.authRef !== null && source.authRef !== undefined) {
+      checks.push({ name: 'auth', ok: true, authRefConfigured: true });
+    }
+
+    let manifest = null;
+    try {
+      const driver = driverFor(source);
+      manifest = await driver.getManifest();
+      checks.push({ name: 'manifest', ok: true, packId: manifest.packId, entryCount: manifest.entryCount });
+      const head = await driver.getHead();
+      checks.push({ name: 'head', ok: true, activeSha: head.activeSha, trust: head.trust });
+      const entries = await driver.getIndex('entries');
+      const countOk = Array.isArray(entries) && entries.length === manifest.entryCount;
+      checks.push({
+        name: 'indexes',
+        ok: countOk,
+        indexedEntries: Array.isArray(entries) ? entries.length : 0,
+        expectedEntries: manifest.entryCount,
+        ...(countOk ? {} : { code: 'KB_ENTRY_COUNT_MISMATCH' }),
+      });
+    } catch (err) {
+      checks.push({
+        name: manifest ? 'head' : 'manifest',
+        ok: false,
+        code: typeof err?.code === 'string' ? err.code : 'KB_SOURCE_DOCTOR_FAILED',
+        message: String(err?.message ?? err),
+      });
+    }
+
     return {
       ok: checks.every((check) => check.ok),
       id: source.id,
+      backend: source.backend,
       transport: source.transport,
+      mode: source.mode,
+      trust: source.trust,
       checks,
     };
   }
@@ -1480,13 +1608,30 @@ export function createCoreToolDispatcher(opts = {}) {
         code: 'KB_TOKEN_INVALID_REQUEST',
       });
     }
+    const expectedSha256 = args.ifSha256;
+    const ifAbsent = args.ifAbsent === true;
+    if (expectedSha256 !== undefined && ifAbsent) {
+      throw new ToolError('ifSha256 and ifAbsent are mutually exclusive', {
+        code: 'KB_INVALID_TOOL_ARGS',
+      });
+    }
     const source = requireSource(args.sourceId);
     const remote = isRemoteSource(source);
     const entry = buildEntryFromArgs(args);
     const branch = args.branch ?? null;
     const driver = driverFor(source);
-    const boundArgs = { sourceId: source.id, entry, branch };
+    const boundArgs = {
+      sourceId: source.id,
+      entry,
+      branch,
+      ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+      ...(ifAbsent ? { ifAbsent: true } : {}),
+    };
     const entryFor = (meta) => ({ meta, bodyMd: entry.bodyMd, ...(entry.path ? { path: entry.path } : {}) });
+    const casOpts = {
+      ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+      ...(ifAbsent ? { ifAbsent: true } : {}),
+    };
     return runGuardedMutation({
       wall,
       operation: 'kb_entry_save',
@@ -1498,6 +1643,7 @@ export function createCoreToolDispatcher(opts = {}) {
         if (pinnedMeta.updatedAt === undefined) pinnedMeta.updatedAt = new Date().toISOString();
         const dry = await driver.saveEntry(entryFor(pinnedMeta), {
           dryRun: true,
+          ...casOpts,
           ...(branch ? { branch } : {}),
         });
         return {
@@ -1514,6 +1660,7 @@ export function createCoreToolDispatcher(opts = {}) {
           path: dry?.preview?.path ?? entry.path ?? null,
           updatedAt: pinnedMeta.updatedAt,
           branch,
+          ...casOpts,
         };
       },
       commit: async (attachments) => {
@@ -1521,20 +1668,28 @@ export function createCoreToolDispatcher(opts = {}) {
         if (meta.updatedAt === undefined && typeof attachments.pinnedUpdatedAt === 'string') {
           meta.updatedAt = attachments.pinnedUpdatedAt;
         }
-        const driverOpts = {};
+        const driverOpts = { ...casOpts };
         if (branch) driverOpts.branch = branch;
         if (typeof attachments.driverDryRunToken === 'string') driverOpts.dryRunToken = attachments.driverDryRunToken;
-        const res = await driver.saveEntry(entryFor(meta), driverOpts);
-        return {
-          ok: res?.ok !== false,
-          sourceId: source.id,
-          packId: res?.packId ?? source.packId ?? null,
-          entryId: res?.entryId ?? args.entryId,
-          path: res?.path ?? entry.path ?? null,
-          branch: res?.branch ?? branch,
-          commitSha: res?.commitSha ?? res?.activeSha ?? null,
-          updatedAt: meta.updatedAt,
-        };
+        try {
+          const res = await driver.saveEntry(entryFor(meta), driverOpts);
+          return {
+            ok: res?.ok !== false,
+            sourceId: source.id,
+            packId: res?.packId ?? source.packId ?? null,
+            entryId: res?.entryId ?? args.entryId,
+            path: res?.path ?? entry.path ?? null,
+            branch: res?.branch ?? branch,
+            commitSha: res?.commitSha ?? res?.activeSha ?? null,
+            sha256: res?.sha256 ?? null,
+            updatedAt: meta.updatedAt,
+          };
+        } catch (err) {
+          if (err?.code === 'KB_ENTRY_CONFLICT') {
+            throw new ToolError(String(err.message), { code: 'KB_ENTRY_CONFLICT' });
+          }
+          throw err;
+        }
       },
     });
   }

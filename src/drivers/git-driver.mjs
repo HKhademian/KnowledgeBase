@@ -7,7 +7,7 @@ import { resolveAuth, tlsOptions } from '../core/constants.mjs';
 import { parseLine1Header, serializeLine1Header } from '../core/header.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
-import { buildPackIndexes } from '../pack/indexer.mjs';
+import { buildPackIndexes, computeEntrySha256 } from '../pack/indexer.mjs';
 import { queryPack } from '../pack/query.mjs';
 import {
   canTombstone,
@@ -1035,6 +1035,8 @@ export function createGitDriver(source, opts = {}) {
     assertEntryPathNotReserved(relPath);
     const docContent = serializeLine1Header(headerCandidate, bodyMd, { packId });
 
+    const expectedSha256 = saveOpts.expectedSha256;
+    const ifAbsent = saveOpts.ifAbsent === true;
     const canonicalArgs = {
       uri: normalizedSource.uri,
       packId,
@@ -1043,6 +1045,8 @@ export function createGitDriver(source, opts = {}) {
       header: headerCandidate,
       bodyMd,
       ...(saveOpts.branch ? { branch: saveOpts.branch } : {}),
+      ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+      ...(ifAbsent ? { ifAbsent: true } : {}),
     };
 
     const requiresDryRun = transport === 'git-remote' || saveOpts.dryRun === true || opts.requireDryRunOnLocal === true;
@@ -1059,12 +1063,43 @@ export function createGitDriver(source, opts = {}) {
           entryId: rawMeta.id,
           path: relPath,
           transport,
+          ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+          ...(ifAbsent ? { ifAbsent: true } : {}),
         },
       };
     }
 
     if (requiresDryRun) {
       mutationWall.consumeDryRunToken(saveOpts.dryRunToken, 'git.entry.save', canonicalArgs);
+    }
+
+    if (expectedSha256 !== undefined || ifAbsent) {
+      const repoDir = await ensureMirrorReady();
+      const commitSha = await resolveCommitSha(repoDir);
+      const existingBuf = await readTreeFile(repoDir, commitSha, relPath, { optional: true });
+      const currentSha256 = existingBuf !== null ? computeEntrySha256(existingBuf) : null;
+      if (ifAbsent && currentSha256 !== null) {
+        throw new DriverError('Entry already exists (--if-absent rejected overwrite)', {
+          code: 'KB_ENTRY_CONFLICT',
+          statusCode: 409,
+        });
+      }
+      if (expectedSha256 === null && currentSha256 !== null) {
+        throw new DriverError('Entry already exists (expectedSha256 null conflict)', {
+          code: 'KB_ENTRY_CONFLICT',
+          statusCode: 409,
+        });
+      }
+      if (
+        typeof expectedSha256 === 'string' &&
+        expectedSha256.length > 0 &&
+        currentSha256 !== expectedSha256.toLowerCase()
+      ) {
+        throw new DriverError(
+          `Entry conflict: expected sha256 '${expectedSha256.toLowerCase()}', found '${currentSha256 ?? 'absent'}'`,
+          { code: 'KB_ENTRY_CONFLICT', statusCode: 409 }
+        );
+      }
     }
 
     return executeRepoMutation({

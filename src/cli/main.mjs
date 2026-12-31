@@ -40,6 +40,18 @@ import { createCoreToolDispatcher } from '../mcp/tools.mjs';
 import { FileTokenStore, TokenWall } from '../mcp/token-wall.mjs';
 import { createDriverFactory, validateLocalDirectory } from '../mcp/runtime.mjs';
 import { decodeCursor } from '../pack/cursor.mjs';
+import {
+  addCatalogEdge,
+  catalogStats,
+  catalogTree,
+  diffCatalog,
+  initCatalog,
+  readCatalog,
+  removeCatalogEdge,
+  validateCatalog,
+} from '../pack/catalog.mjs';
+import { buildPackIndexes } from '../pack/indexer.mjs';
+import { pruneOrphanMirrors } from '../security/mirror-guard.mjs';
 import { buildEnvelopeMeta, envelopeMetaOf, approxTokens } from '../mcp/tools.mjs';
 
 export const USAGE_EXIT = 2;
@@ -77,16 +89,29 @@ Commands:
   catalog list [--pack <dir> | --source <id>] [--limit <n>]
   catalog brief [--pack <dir> | --source <id>] [--json]
   catalog facets --pack <id> [--json]
+  catalog init <dir> [--id <id>] [--title <t>] [--trust <trust>]
+  catalog add-edge <dir> --uri <uri> --trust <trust> [--pack-id <id>] [--label <text>]
+  catalog remove-edge <dir> --uri <uri>
+  catalog validate <dir> [--json]
+  catalog diff <dirA> <dirB> [--json]
+  catalog stats <dir> [--json]
+  catalog tree <dir> [--json]
   catalog context --budget <tokens> [--source <id>] [--json]
-      Catalog listing, one-line pack briefs, facet counts, and budgeted context fill.
+      Catalog lifecycle, listing, one-line pack briefs, facet counts, and budgeted context fill.
   source list
   source init <id> --dir <dir> [--pack-id <id>] [--title <title>]
   source add <id> --backend <b> --transport <t> --uri <uri> --trust <trust> --mode <ro|rw>
              [--pack-id <id>] [--auth-ref <ref>] [--tag <tag>]... [--pin <ref>] [--label <text>]
              [--enabled | --disabled] [--timeout-ms <n>] [--dry-run | --dry-run-token <token>]
+  source update <id> [--label <text>] [--tag <tag>]... [--timeout-ms <n>]
+                [--pin <ref> | --clear-pin] [--enabled | --disabled] [--dry-run | --dry-run-token <token>]
+  source doctor <id> [--json]
   source remove <id> [--dry-run | --dry-run-token <token>]
   source pin <id> <ref> | source pin <id> --clear
   source toggle <id> <on|off>
+  cache prune [--dry-run] [--json]
+  pack lint [--dir <pack> | --source <id>] [--json]
+  index rebuild [--dir <pack> | --source <id>] [--json]
   entry search <query> [--source <id>] [--category <c>] [--tag <t>]... [--phrase <p>]
              [--sort-by <key>] [--updated-after <ts>] [--updated-before <ts>]
              [--fields <f1,f2>] [--limit <n>] [--offset <n>] [--cursor <c>]
@@ -94,7 +119,7 @@ Commands:
              [--line-range <a:b>] [--max-bytes <n>] [--cursor <c>]
   entry save --source <id> --entry-id <id> --title <t> --category <c> (--file <path> | --body <text>)
              [--tag <t>]... [--phrase <p>]... [--status <s>] [--path <rel>]
-             [--branch <b>] [--dry-run | --dry-run-token <token>]
+             [--branch <b>] [--if-sha256 <hex> | --if-absent] [--dry-run | --dry-run-token <token>]
   entry remove <entryId> --source <id> [--reason <r>] [--replaced-by <id>] [--target-trust <t>]
              [--branch <b>] [--dry-run | --dry-run-token <token>]
   sync [--source <id>]
@@ -734,6 +759,53 @@ async function cmdSource(ctx, argv) {
     else if (!ctx.quiet) ctx.print(`source ${res.source.id} pinnedRef=${res.source.pinnedRef ?? '(none)'}`);
     return 0;
   }
+  if (sub === 'update') {
+    const args = parseSubArgs(
+      ctx,
+      {
+        string: ['label', 'timeout-ms', 'pin', 'dry-run-token'],
+        multi: ['tag'],
+        boolean: ['clear-pin', 'enabled', 'disabled', 'dry-run'],
+        positional: ['id'],
+        minPositional: 1,
+      },
+      rest
+    );
+    const toolArgs = { id: args.id };
+    if (args.label !== undefined) toolArgs.label = args.label;
+    if (Array.isArray(args.tag)) toolArgs.tags = args.tag;
+    if (args['timeout-ms'] !== undefined) {
+      toolArgs.timeoutMs = parseInteger(args['timeout-ms'], '--timeout-ms', { min: 100, max: 300000 });
+    }
+    if (args['clear-pin'] === true && args.pin !== undefined) {
+      throw new UsageError('Provide either --pin or --clear-pin, not both');
+    }
+    if (args['clear-pin'] === true) toolArgs.pinnedRef = null;
+    else if (args.pin !== undefined) toolArgs.pinnedRef = args.pin;
+    if (args.enabled === true && args.disabled === true) {
+      throw new UsageError('--enabled and --disabled are mutually exclusive');
+    }
+    if (args.enabled === true) toolArgs.enabled = true;
+    if (args.disabled === true) toolArgs.enabled = false;
+    Object.assign(toolArgs, dryRunFlags(args));
+    const envelope = await ctx.dispatcher.dispatch('kb_source_update', toolArgs);
+    if (ctx.json) ctx.printJson(envelope);
+    else if (!ctx.quiet) for (const line of mutationLines(envelope)) ctx.print(line);
+    return 0;
+  }
+  if (sub === 'doctor') {
+    const args = parseSubArgs(ctx, { positional: ['id'], minPositional: 1 }, rest);
+    const report = await ctx.dispatcher.dispatch('kb_source_doctor', { id: args.id });
+    if (ctx.json) {
+      ctx.printJson(report);
+    } else if (!ctx.quiet) {
+      ctx.print(`source doctor ${report.id} (${report.transport}): ${report.ok ? 'OK' : 'FAILED'}`);
+      for (const check of report.checks ?? []) {
+        ctx.print(`  [${check.ok ? 'OK' : 'FAIL'}] ${check.name}${check.code ? ` (${check.code})` : ''}`);
+      }
+    }
+    return report.ok ? 0 : ERROR_EXIT;
+  }
   if (sub === 'toggle') {
     const args = parseSubArgs(ctx, { positional: ['id', 'state'], minPositional: 2 }, rest);
     const res = await ctx.dispatcher.dispatch('kb_source_toggle', { id: args.id, enabled: parseOnOff(args.state) });
@@ -741,7 +813,9 @@ async function cmdSource(ctx, argv) {
     else if (!ctx.quiet) ctx.print(`source ${res.source.id} ${res.source.enabled ? 'enabled' : 'disabled'}`);
     return 0;
   }
-  throw new UsageError(`Unknown source subcommand '${String(sub)}' (expected list|init|add|remove|pin|toggle)`);
+  throw new UsageError(
+    `Unknown source subcommand '${String(sub)}' (expected list|init|add|update|doctor|remove|pin|toggle)`
+  );
 }
 
 async function cmdEntry(ctx, argv) {
@@ -862,15 +936,31 @@ async function cmdEntry(ctx, argv) {
     const args = parseSubArgs(
       ctx,
       {
-        string: ['source', 'entry-id', 'title', 'category', 'file', 'body', 'status', 'version', 'path', 'branch', 'dry-run-token'],
+        string: [
+          'source',
+          'entry-id',
+          'title',
+          'category',
+          'file',
+          'body',
+          'status',
+          'version',
+          'path',
+          'branch',
+          'if-sha256',
+          'dry-run-token',
+        ],
         multi: ['tag', 'phrase', 'alias'],
-        boolean: ['dry-run'],
+        boolean: ['dry-run', 'if-absent'],
       },
       rest
     );
     const hasFile = args.file !== undefined;
     const hasBody = args.body !== undefined;
     if (hasFile === hasBody) throw new UsageError('Provide exactly one of --file <path> or --body <text>');
+    if (args['if-sha256'] !== undefined && args['if-absent'] === true) {
+      throw new UsageError('--if-sha256 and --if-absent are mutually exclusive');
+    }
     const bodyMd = hasFile ? readBodyFile(args.file) : String(args.body);
     const toolArgs = {
       sourceId: requireValue(args.source, '--source'),
@@ -886,6 +976,8 @@ async function cmdEntry(ctx, argv) {
     if (args.version !== undefined) toolArgs.version = args.version;
     if (args.path !== undefined) toolArgs.path = args.path;
     if (args.branch !== undefined) toolArgs.branch = args.branch;
+    if (args['if-sha256'] !== undefined) toolArgs.ifSha256 = args['if-sha256'];
+    if (args['if-absent'] === true) toolArgs.ifAbsent = true;
     Object.assign(toolArgs, dryRunFlags(args));
     const envelope = await ctx.dispatcher.dispatch('kb_entry_save', toolArgs);
     if (ctx.json) {
@@ -1770,6 +1862,163 @@ async function cmdInstance(ctx, argv) {
   throw new UsageError(`Unknown instance subcommand '${String(sub)}' (expected bind|unbind|bindings)`);
 }
 
+async function cmdCatalogInit(ctx, argv) {
+  const args = parseSubArgs(
+    ctx,
+    { string: ['id', 'title', 'trust'], boolean: ['force'], positional: ['dir'], minPositional: 1 },
+    argv
+  );
+  const res = await initCatalog(path.resolve(args.dir), {
+    catalogId: args.id,
+    title: args.title,
+    trust: args.trust !== undefined ? oneOf(args.trust, TRUST_NAMES, '--trust') : 'local',
+    force: args.force === true,
+  });
+  if (ctx.json) ctx.printJson(res);
+  else if (!ctx.quiet) ctx.print(`${res.created ? 'Initialized' : 'Loaded'} catalog ${res.catalog.catalogId} at ${res.path}`);
+  return 0;
+}
+
+async function cmdCatalogAddEdge(ctx, argv) {
+  const args = parseSubArgs(
+    ctx,
+    { string: ['uri', 'trust', 'pack-id', 'label', 'transport', 'pin'], positional: ['dir'], minPositional: 1 },
+    argv
+  );
+  const edge = {
+    uri: requireValue(args.uri, '--uri'),
+    trust: oneOf(requireValue(args.trust, '--trust'), TRUST_NAMES, '--trust'),
+  };
+  if (args['pack-id'] !== undefined) edge.packId = args['pack-id'];
+  if (args.label !== undefined) edge.label = args.label;
+  if (args.transport !== undefined) edge.transport = oneOf(args.transport, TRANSPORTS, '--transport');
+  if (args.pin !== undefined) edge.pinnedRef = args.pin;
+  const res = await addCatalogEdge(path.resolve(args.dir), edge);
+  if (ctx.json) ctx.printJson(res);
+  else if (!ctx.quiet) ctx.print(`${res.added ? 'Added' : 'Updated'} edge ${edge.uri}`);
+  return 0;
+}
+
+async function cmdCatalogRemoveEdge(ctx, argv) {
+  const args = parseSubArgs(ctx, { string: ['uri'], positional: ['dir'], minPositional: 1 }, argv);
+  const uri = requireValue(args.uri, '--uri');
+  const res = await removeCatalogEdge(path.resolve(args.dir), uri);
+  if (ctx.json) ctx.printJson(res);
+  else if (!ctx.quiet) ctx.print(res.removed ? `Removed edge ${uri}` : `Edge not found: ${uri}`);
+  return 0;
+}
+
+async function cmdCatalogValidate(ctx, argv) {
+  const args = parseSubArgs(ctx, { positional: ['dir'], minPositional: 1 }, argv);
+  const res = validateCatalog(path.resolve(args.dir));
+  if (ctx.json) ctx.printJson(res);
+  else if (!ctx.quiet) {
+    ctx.print(`catalog validate ${res.catalogId}: ${res.ok ? 'OK' : `FAILED (${res.findings.length} finding(s))`}`);
+    for (const f of res.findings) ctx.print(`  [${f.code}] ${f.message}`);
+  }
+  return res.ok ? 0 : ERROR_EXIT;
+}
+
+async function cmdCatalogDiff(ctx, argv) {
+  const args = parseSubArgs(ctx, { positional: ['dirA', 'dirB'], minPositional: 2 }, argv);
+  const catA = readCatalog(path.resolve(args.dirA));
+  const catB = readCatalog(path.resolve(args.dirB));
+  const diff = diffCatalog(catA, catB);
+  if (ctx.json) ctx.printJson(diff);
+  else if (!ctx.quiet) {
+    ctx.print(`addedRepos=${diff.addedRepos.length} removedRepos=${diff.removedRepos.length} changedRepos=${diff.changedRepos.length}`);
+  }
+  return 0;
+}
+
+async function cmdCatalogStats(ctx, argv) {
+  const args = parseSubArgs(ctx, { positional: ['dir'], minPositional: 1 }, argv);
+  const stats = catalogStats(readCatalog(path.resolve(args.dir)));
+  if (ctx.json) ctx.printJson(stats);
+  else if (!ctx.quiet) {
+    ctx.print(`catalog ${stats.catalogId}: repos=${stats.repoCount} sources=${stats.sourceCount} trust=${stats.trust}`);
+  }
+  return 0;
+}
+
+async function cmdCatalogTree(ctx, argv) {
+  const args = parseSubArgs(ctx, { positional: ['dir'], minPositional: 1 }, argv);
+  const tree = catalogTree(readCatalog(path.resolve(args.dir)));
+  if (ctx.json) ctx.printJson(tree);
+  else if (!ctx.quiet) for (const line of tree.lines) ctx.print(line);
+  return 0;
+}
+
+async function cmdCachePrune(ctx, argv) {
+  const args = parseSubArgs(ctx, { boolean: ['dry-run'] }, argv);
+  const sources = readSources(ctx.homeOpts);
+  const result = pruneOrphanMirrors(sources, { ...ctx.homeOpts, dryRun: args['dry-run'] === true });
+  if (ctx.json) ctx.printJson(result);
+  else if (!ctx.quiet) {
+    ctx.print(`cache prune: pruned=${result.pruned.length} kept=${result.kept.length} skipped=${result.skipped.length}`);
+  }
+  return 0;
+}
+
+function resolvePackDirOption(ctx, args) {
+  if (args.dir !== undefined) {
+    return validateLocalDirectory(args.dir, { label: '--dir' }).realPath;
+  }
+  if (args.source !== undefined) {
+    const src = readSources(ctx.homeOpts).find((s) => s.id === args.source);
+    if (!src) {
+      const err = new Error(`Source '${args.source}' is not registered in sources.jsonl`);
+      err.code = 'KB_SOURCE_NOT_FOUND';
+      throw err;
+    }
+    if (src.transport !== 'static-fs') {
+      const err = new Error(`Source '${args.source}' must use static-fs transport for local pack operations`);
+      err.code = 'KB_INVALID_TRANSPORT';
+      throw err;
+    }
+    return validateLocalDirectory(src.uri, { label: 'source uri' }).realPath;
+  }
+  throw new UsageError('Provide either --dir <pack> or --source <id>');
+}
+
+async function cmdPackLint(ctx, argv) {
+  const args = parseSubArgs(ctx, { string: ['dir', 'source'] }, argv);
+  const packDir = resolvePackDirOption(ctx, args);
+  const mod = await import('../../scripts/check-prose-in-json.mjs');
+  const result = mod.lintPack(packDir);
+  if (ctx.json) {
+    ctx.printJson(result);
+  } else if (!ctx.quiet) {
+    if (result.ok) {
+      ctx.print(`pack lint: OK (${result.filesScanned} files, 0 findings)`);
+    } else {
+      ctx.print(`pack lint: FAILED (${result.findings.length} finding(s))`);
+      for (const f of result.findings) ctx.print(`  [${f.rule}] ${f.file} ${f.path}: ${f.message}`);
+    }
+  }
+  return result.ok ? 0 : ERROR_EXIT;
+}
+
+async function cmdIndexRebuild(ctx, argv) {
+  const args = parseSubArgs(ctx, { string: ['dir', 'source'] }, argv);
+  const packDir = resolvePackDirOption(ctx, args);
+  const built = buildPackIndexes(packDir, { write: true });
+  const result = {
+    ok: true,
+    packId: built.pack.packId,
+    packDir,
+    entryCount: built.entries.length,
+    categoryCount: built.categories.length,
+    tagCount: built.tags.length,
+    phraseCount: built.phrases.length,
+  };
+  if (ctx.json) ctx.printJson(result);
+  else if (!ctx.quiet) {
+    ctx.print(`index rebuild: ${result.packId} entries=${result.entryCount} categories=${result.categoryCount} tags=${result.tagCount} phrases=${result.phraseCount}`);
+  }
+  return 0;
+}
+
 export async function statsCost(ctx = {}) {
   const mod = await import('../../scripts/check-cost-budget.mjs');
   return mod.runCostBudget();
@@ -1915,10 +2164,26 @@ export async function runCli(argv, opts = {}) {
         if (sub === 'brief') return await cmdCatalogBrief(ctx, commandArgv.slice(1));
         if (sub === 'facets') return await cmdCatalogFacets(ctx, commandArgv.slice(1));
         if (sub === 'context') return await cmdCatalogContext(ctx, commandArgv.slice(1));
+        if (sub === 'init') return await cmdCatalogInit(ctx, commandArgv.slice(1));
+        if (sub === 'add-edge') return await cmdCatalogAddEdge(ctx, commandArgv.slice(1));
+        if (sub === 'remove-edge') return await cmdCatalogRemoveEdge(ctx, commandArgv.slice(1));
+        if (sub === 'validate') return await cmdCatalogValidate(ctx, commandArgv.slice(1));
+        if (sub === 'diff') return await cmdCatalogDiff(ctx, commandArgv.slice(1));
+        if (sub === 'stats') return await cmdCatalogStats(ctx, commandArgv.slice(1));
+        if (sub === 'tree') return await cmdCatalogTree(ctx, commandArgv.slice(1));
         throw new UsageError(
-          'Usage: kb catalog list|brief|facets|context [--pack <dir>|--source <id>] [--budget <tokens>]'
+          'Usage: kb catalog list|brief|facets|init|add-edge|remove-edge|validate|diff|stats|tree|context'
         );
       }
+      case 'cache':
+        if (commandArgv[0] === 'prune') return await cmdCachePrune(ctx, commandArgv.slice(1));
+        throw new UsageError('Usage: kb cache prune [--dry-run] [--json]');
+      case 'pack':
+        if (commandArgv[0] === 'lint') return await cmdPackLint(ctx, commandArgv.slice(1));
+        throw new UsageError('Usage: kb pack lint [--dir <pack> | --source <id>] [--json]');
+      case 'index':
+        if (commandArgv[0] === 'rebuild') return await cmdIndexRebuild(ctx, commandArgv.slice(1));
+        throw new UsageError('Usage: kb index rebuild [--dir <pack> | --source <id>] [--json]');
       case 'context':
         return await cmdCatalogContext(ctx, commandArgv);
       case 'stats':

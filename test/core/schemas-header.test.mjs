@@ -197,6 +197,28 @@ test('TC-P1-01: all 11 canonical schemas enforce additionalProperties: false and
   };
   assert.equal(validateSchema('source', mismatchedSource).ok, false);
 
+  // static-http with mode: 'rw' must fail schema validation; static-fs with mode: 'rw' stays valid
+  assert.equal(
+    validateSchema('source', {
+      ...VALID_SAMPLES.source,
+      backend: 'static',
+      transport: 'static-http',
+      uri: 'https://packs.example.invalid/demo',
+      mode: 'rw',
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateSchema('source', {
+      ...VALID_SAMPLES.source,
+      backend: 'static',
+      transport: 'static-fs',
+      uri: '/tmp/static-rw-pack',
+      mode: 'rw',
+    }).ok,
+    true
+  );
+
   // Prototype-property names on source.backend must not crash validateSchema
   for (const protoBackend of ['constructor', 'toString', 'valueOf']) {
     const res = validateSchema('source', { ...VALID_SAMPLES.source, backend: protoBackend });
