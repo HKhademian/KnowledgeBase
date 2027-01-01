@@ -39,7 +39,7 @@ jobs:
         run: node scripts/ci/probe-platform.mjs --leg ${{ matrix.leg }}
 
       - name: Run full test suite
-        run: node --test --test-timeout=60000
+        run: node --test --test-timeout=60000 --test-concurrency=2
 
       - name: Run zero-leak and repository gates
         run: |

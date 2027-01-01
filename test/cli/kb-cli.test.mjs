@@ -594,6 +594,19 @@ describe('PA-035: bin/kb.mjs launcher & kb CLI (TC-P1-07)', () => {
     const viaEnv = await runKb(['ping'], { env: { KB_HOME: releaseHome } });
     assert.equal(viaEnv.code, 7);
 
+    const releaseVersion = await runKb(['--home', releaseHome, '--version']);
+    assert.equal(releaseVersion.code, 7, 'valid activated release must still handle --version');
+    assert.equal(releaseVersion.stdout, `RELEASE-MAIN --home ${releaseHome} --version\n`);
+
+    const jsonVersion = await runKb(['--version', '--json']);
+    assert.equal(jsonVersion.code, 0, jsonVersion.stderr);
+    const parsedVersion = parseJson(jsonVersion.stdout);
+    assert.equal(parsedVersion.version, PKG_VERSION);
+    assert.match(parsedVersion.shortCommit, /^[0-9a-f]{7}$/);
+
+    const badVersionHome = await runKb(['--version', '--home']);
+    assert.equal(badVersionHome.code, 2, 'missing --home value with --version must fall through to CLI usage error');
+
     fs.rmSync(path.join(releaseDir, 'src', 'cli', 'main.mjs'));
     fs.symlinkSync(path.join(releaseDir, 'src', 'cli'), path.join(releaseDir, 'src', 'cli', 'main.mjs'));
     const symlinked = await runKb(['--home', releaseHome, '--version']);

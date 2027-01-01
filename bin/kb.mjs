@@ -102,8 +102,59 @@ function resolveActivatedMain(kbHome) {
   return cursor;
 }
 
-async function loadMain(kbHome, log) {
-  const activated = resolveActivatedMain(kbHome);
+function parseSimpleVersionArgs(argv) {
+  let wantsVersion = false;
+  let json = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--') break;
+    if (token === '--version' || token === '-V') {
+      wantsVersion = true;
+      continue;
+    }
+    if (token === '--json') {
+      json = true;
+      continue;
+    }
+    if (token === '--quiet') {
+      continue;
+    }
+    if (token === '--home' || token === '--tmp-root') {
+      if (argv[i + 1] === undefined) return null;
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('--home=') || token.startsWith('--tmp-root=')) {
+      continue;
+    }
+    return null;
+  }
+  return wantsVersion ? { json } : null;
+}
+
+async function runBundledVersion(versionReq, log) {
+  const { formatVersionString, resolveBuildInfo } = await import('../src/core/version.mjs');
+  log({ event: 'launcher.route', target: 'bundled' });
+  if (versionReq.json) {
+    const info = resolveBuildInfo();
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          version: info.version,
+          commit: info.commit,
+          shortCommit: info.shortCommit,
+        },
+        null,
+        2
+      )}\n`
+    );
+  } else {
+    process.stdout.write(`${formatVersionString()}\n`);
+  }
+  return 0;
+}
+
+async function loadMain(activated, log) {
   const mainPath = activated ?? BUNDLED_MAIN;
   const mod = await import(pathToFileURL(mainPath).href);
   if (typeof mod.runCli !== 'function') {
@@ -127,8 +178,14 @@ async function main() {
 
   let exitCode;
   try {
-    const runCli = await loadMain(kbHome, log);
-    exitCode = await runCli(argv);
+    const activated = resolveActivatedMain(kbHome);
+    const versionReq = !activated ? parseSimpleVersionArgs(argv) : null;
+    if (versionReq) {
+      exitCode = await runBundledVersion(versionReq, log);
+    } else {
+      const runCli = await loadMain(activated, log);
+      exitCode = await runCli(argv);
+    }
   } catch (err) {
     writeFatal(err);
     exitCode = 1;
