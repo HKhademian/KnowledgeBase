@@ -21,11 +21,11 @@ Run these steps in order. You can invoke `node bin/kb.mjs` directly from the che
 
 ### 1. Locate or Clone the Repository
 
-If the repository is not already on disk, clone it:
+Check whether the repository is already on disk. If you need to clone it, use a shared tools directory such as `~/.local/share/knowledgebase` instead of placing it inside an unrelated project repository (or ask the user where to clone it first):
 
 ```sh
-git clone https://github.com/HKhademian/knowledgebase.git
-cd knowledgebase
+git clone https://github.com/HKhademian/knowledgebase.git ~/.local/share/knowledgebase
+cd ~/.local/share/knowledgebase
 ```
 
 ### 2. Check the CLI
@@ -39,13 +39,13 @@ node bin/kb.mjs --help
 
 To keep state outside `~/.kb`, pass `--home <dir>` or set the `KB_HOME` environment variable.
 
-### 3. Add the Public Documentation Pack
+### 3. Add the `kb-docs` Public Documentation Pack
 
 Adding or updating a remote source (`static-http`, `rest-api`, or `git-remote`) uses a two-step dry-run confirmation. Run the command once with `--dry-run` to receive a single-use `dryRunToken`, then run the exact same command with `--dry-run-token <token>`:
 
 ```sh
 # Step 1: preview the change and get dryRunToken
-node bin/kb.mjs source add kb-public \
+node bin/kb.mjs source add kb-docs \
   --backend static \
   --transport static-http \
   --uri https://hkhademian.github.io/knowledgebase/kb \
@@ -54,7 +54,7 @@ node bin/kb.mjs source add kb-public \
   --dry-run
 
 # Step 2: apply the change with the returned token
-node bin/kb.mjs source add kb-public \
+node bin/kb.mjs source add kb-docs \
   --backend static \
   --transport static-http \
   --uri https://hkhademian.github.io/knowledgebase/kb \
@@ -65,9 +65,18 @@ node bin/kb.mjs source add kb-public \
 
 To add a local pack directory instead of an HTTP URL, pass `--transport static-fs --uri /path/to/pack`.
 
-### 4. Write the MCP Host Configuration
+### 4. Run a Smoke-Test Query
 
-Use `kb bootstrap mcp` to generate host configuration without editing JSON or TOML by hand. Supported `--host` values are `vscode`, `json-mcpServers`, `toml`, `cli-json-add`, and `native-api`:
+Confirm that the mounted `kb-docs` pack answers search and outline read queries end to end before finishing setup:
+
+```sh
+node bin/kb.mjs entry search "mcp" --source kb-docs
+node bin/kb.mjs entry read kb-docs/mcp-guide --source kb-docs --outline
+```
+
+### 5. Write the MCP Host Configuration
+
+Do not silently skip MCP host configuration. Detect the active host format if clear, or ask the user which MCP host config file to write. Supported `--host` values are `vscode`, `json-mcpServers`, `toml`, `cli-json-add`, and `native-api`:
 
 ```sh
 # VS Code workspace configuration
@@ -82,15 +91,17 @@ node bin/kb.mjs bootstrap mcp --host toml --config ./config.toml
 
 You can also pass `--server-name <id>` and `--instance <name>` when needed.
 
-### 5. Run `kb doctor`
+### 6. Run `kb doctor`
 
-Run the 12 diagnostic checks (`DOC-01` through `DOC-12`) to verify the installation:
+Run the 12 diagnostic checks (`DOC-01` through `DOC-12`) and verify connectivity to `kb-docs`:
 
 ```sh
 node bin/kb.mjs doctor
+node bin/kb.mjs doctor --dir <target>
+node bin/kb.mjs source doctor kb-docs
 ```
 
-Pass `--json` for structured output, or `--dir <dir>` to check a specific workspace.
+Pass `--dir <target>` when checking a specific workspace directory, and pass `--json` for structured output.
 
 ## Default Read-Only Query Workflow
 
@@ -110,8 +121,8 @@ The CLI provides matching commands:
 ```sh
 node bin/kb.mjs source list
 node bin/kb.mjs catalog brief
-node bin/kb.mjs entry search "mcp" --source kb-public
-node bin/kb.mjs entry read kb-public/mcp-guide --source kb-public --outline
+node bin/kb.mjs entry search "mcp" --source kb-docs
+node bin/kb.mjs entry read kb-docs/mcp-guide --source kb-docs --outline
 ```
 
 The 14-tool write and sync surface stays disabled unless the user sets both `KB_MCP_ENABLE_WRITES=1` and a valid, non-symlink `KB_MCP_WORKSPACE_ROOT`.

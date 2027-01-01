@@ -14,15 +14,15 @@
 
 ## Documentation Pack Entries (9)
 
-- [KnowledgeBase Overview](https://hkhademian.github.io/knowledgebase/kb/README.md): Overview of what KnowledgeBase does and how it is organized (`kb-public/overview`).
-- [Quickstart](https://hkhademian.github.io/knowledgebase/kb/quickstart.md): Steps to check the CLI, add the public pack, and configure an MCP host (`kb-public/quickstart`).
-- [Agent Setup Skill](https://hkhademian.github.io/knowledgebase/kb/skill.md): Setup steps and read-only query workflow for coding agents (`kb-public/skill`).
-- [CLI Reference](https://hkhademian.github.io/knowledgebase/kb/cli-reference.md): Global options and available CLI commands (`kb-public/cli-reference`).
-- [MCP Server Guide](https://hkhademian.github.io/knowledgebase/kb/mcp-guide.md): Default 5-tool read-only profile, optional 14-tool write profile, and `_meta` response accounting (`kb-public/mcp-guide`).
-- [Pack Format](https://hkhademian.github.io/knowledgebase/kb/pack-format.md): Directory layout, line-1 JSON headers, sidecars, and generated JSONL indexes (`kb-public/pack-format`).
-- [kb:// URI Grammar](https://hkhademian.github.io/knowledgebase/kb/kb-uri.md): Syntax and validation rules for links between entries, packs, and sections (`kb-public/kb-uri`).
-- [ROM Cartridge Contract](https://hkhademian.github.io/knowledgebase/kb/rom-contract.md): How domain-specific tools ship as separate `rom.json` packages and MCP servers (`kb-public/rom-contract`).
-- [Security Model](https://hkhademian.github.io/knowledgebase/kb/security-model.md): Local IPC limits, network and Git guards, confirmation tokens, and signed updates (`kb-public/security-model`).
+- [KnowledgeBase Overview](https://hkhademian.github.io/knowledgebase/kb/README.md): Overview of what KnowledgeBase does and how it is organized (`kb-docs/overview`).
+- [Quickstart](https://hkhademian.github.io/knowledgebase/kb/quickstart.md): Steps to check the CLI, add the public pack, and configure an MCP host (`kb-docs/quickstart`).
+- [Agent Setup Skill](https://hkhademian.github.io/knowledgebase/kb/skill.md): Setup steps and read-only query workflow for coding agents (`kb-docs/skill`).
+- [CLI Reference](https://hkhademian.github.io/knowledgebase/kb/cli-reference.md): Global options and available CLI commands (`kb-docs/cli-reference`).
+- [MCP Server Guide](https://hkhademian.github.io/knowledgebase/kb/mcp-guide.md): Default 5-tool read-only profile, optional 14-tool write profile, and `_meta` response accounting (`kb-docs/mcp-guide`).
+- [Pack Format](https://hkhademian.github.io/knowledgebase/kb/pack-format.md): Directory layout, line-1 JSON headers, sidecars, and generated JSONL indexes (`kb-docs/pack-format`).
+- [kb:// URI Grammar](https://hkhademian.github.io/knowledgebase/kb/kb-uri.md): Syntax and validation rules for links between entries, packs, and sections (`kb-docs/kb-uri`).
+- [ROM Cartridge Contract](https://hkhademian.github.io/knowledgebase/kb/rom-contract.md): How domain-specific tools ship as separate `rom.json` packages and MCP servers (`kb-docs/rom-contract`).
+- [Security Model](https://hkhademian.github.io/knowledgebase/kb/security-model.md): Local IPC limits, network and Git guards, confirmation tokens, and signed updates (`kb-docs/security-model`).
 
 ## License
 

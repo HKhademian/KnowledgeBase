@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-public/kb-uri","title":"kb:// URI Grammar","category":"specification","tags":["uri","links","graph"],"phrases":["kb uri grammar","links jsonl","public only"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/pack-format"},{"rel":"see_also","target":"kb://entry/kb-public/security-model"}]} -->
+<!-- kb: {"id":"kb-docs/kb-uri","title":"kb:// URI Grammar","category":"specification","tags":["uri","links","graph"],"phrases":["kb uri grammar","links jsonl","public only"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/pack-format"},{"rel":"see_also","target":"kb://entry/kb-docs/security-model"}]} -->
 # kb:// URI Grammar
 
 Links between entries, packs, sources, instances, and catalogs use the `kb://` URI scheme.
@@ -10,7 +10,7 @@ kb://<entityType>/<entityId>[/<path>][@<rev>][#<fragment>]
 ```
 
 - **Entity types**: `entry`, `pack`, `source`, `instance`, and `catalog`.
-- **Entry ID**: `<packId>/<slug>[/<slug>...]`, for example `kb://entry/kb-public/pack-format`.
+- **Entry ID**: `<packId>/<slug>[/<slug>...]`, for example `kb://entry/kb-docs/pack-format`.
 - **Revision (`@<rev>`)**: Optional `sha:<12..64 lowercase hex>` or `ver:<semver>`.
 - **Fragment (`#<fragment>`)**: Optional lowercase heading slug (`[a-z0-9][a-z0-9-]*`).
 

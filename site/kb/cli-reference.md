@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-public/cli-reference","title":"CLI Reference","category":"reference","tags":["cli","commands","reference"],"phrases":["kb commands","cli flags"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/quickstart"},{"rel":"see_also","target":"kb://entry/kb-public/security-model"}]} -->
+<!-- kb: {"id":"kb-docs/cli-reference","title":"CLI Reference","category":"reference","tags":["cli","commands","reference"],"phrases":["kb commands","cli flags"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/quickstart"},{"rel":"see_also","target":"kb://entry/kb-docs/security-model"}]} -->
 # CLI Reference
 
 Usage:
@@ -48,4 +48,4 @@ kb [global options] <command> [arguments]
 - `kb rom list | rom validate <dir> | rom run <romId> [-- <args...>]`
 - `kb mcp [--instance <name>] [--structured-json]`
 
-Remote changes (`static-http`, `rest-api`, and `git-remote`) require a two-step dry-run confirmation (`--dry-run`, then `--dry-run-token <token>`). See [Security Model](kb://entry/kb-public/security-model).
+Remote changes (`static-http`, `rest-api`, and `git-remote`) require a two-step dry-run confirmation (`--dry-run`, then `--dry-run-token <token>`). See [Security Model](kb://entry/kb-docs/security-model).

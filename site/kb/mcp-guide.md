@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-public/mcp-guide","title":"MCP Server Guide","category":"guides","tags":["mcp","stdio","tools"],"phrases":["mcp server","read only profile","meta envelope"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/security-model"},{"rel":"see_also","target":"kb://entry/kb-public/rom-contract"}]} -->
+<!-- kb: {"id":"kb-docs/mcp-guide","title":"MCP Server Guide","category":"guides","tags":["mcp","stdio","tools"],"phrases":["mcp server","read only profile","meta envelope"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/security-model"},{"rel":"see_also","target":"kb://entry/kb-docs/rom-contract"}]} -->
 # MCP Server Guide
 
 `kb mcp` runs a local stdio Model Context Protocol server. JSON-RPC messages go to stdout, and diagnostics go to stderr.
@@ -48,4 +48,4 @@ Run `kb bootstrap mcp` to write host configuration files in `vscode`, `json-mcpS
 }
 ```
 
-Domain-specific tools are not added to `kb mcp`. They run in separate ROM servers, as described in [ROM Cartridge Contract](kb://entry/kb-public/rom-contract).
+Domain-specific tools are not added to `kb mcp`. They run in separate ROM servers, as described in [ROM Cartridge Contract](kb://entry/kb-docs/rom-contract).

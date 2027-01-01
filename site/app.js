@@ -181,7 +181,7 @@
     const m = $('mount-snippet');
     if (m) {
       const uri = /^https?:$/.test(location.protocol) ? new URL('./kb', location.href).href.replace(/\/$/, '') : FALLBACK_URI;
-      m.textContent = `kb source add kb-public \\\n  --backend static --transport static-http \\\n  --uri ${uri} \\\n  --trust official --mode ro --dry-run`;
+      m.textContent = `kb source add kb-docs \\\n  --backend static --transport static-http \\\n  --uri ${uri} \\\n  --trust official --mode ro --dry-run`;
     }
     for (const b of document.querySelectorAll('[data-copy-target]')) {
       b.addEventListener('click', async () => {

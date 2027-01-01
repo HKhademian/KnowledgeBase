@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-public/overview","title":"KnowledgeBase Overview","category":"architecture","tags":["overview","core","design"],"phrases":["local knowledge base","markdown packs"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/quickstart"},{"rel":"see_also","target":"kb://entry/kb-public/pack-format"}]} -->
+<!-- kb: {"id":"kb-docs/overview","title":"KnowledgeBase Overview","category":"architecture","tags":["overview","core","design"],"phrases":["local knowledge base","markdown packs"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/quickstart"},{"rel":"see_also","target":"kb://entry/kb-docs/pack-format"}]} -->
 # KnowledgeBase Overview
 
 KnowledgeBase (`kb`) stores, indexes, and searches Markdown knowledge packs. It runs on Node.js (`>= 20`) and uses only the Node.js standard library, with no runtime npm dependencies.
@@ -16,8 +16,8 @@ Packs can live in local directories, static HTTP servers, REST APIs, or Git repo
 
 ## Where to Go Next
 
-- Start with [Quickstart](kb://entry/kb-public/quickstart) to check the CLI and add a pack.
-- Look up commands in [CLI Reference](kb://entry/kb-public/cli-reference).
-- Connect an MCP host using [MCP Server Guide](kb://entry/kb-public/mcp-guide).
-- Read the file format in [Pack Format](kb://entry/kb-public/pack-format) and [kb:// URI Grammar](kb://entry/kb-public/kb-uri).
-- Read [ROM Cartridge Contract](kb://entry/kb-public/rom-contract) and [Security Model](kb://entry/kb-public/security-model).
+- Start with [Quickstart](kb://entry/kb-docs/quickstart) to check the CLI and add a pack.
+- Look up commands in [CLI Reference](kb://entry/kb-docs/cli-reference).
+- Connect an MCP host using [MCP Server Guide](kb://entry/kb-docs/mcp-guide).
+- Read the file format in [Pack Format](kb://entry/kb-docs/pack-format) and [kb:// URI Grammar](kb://entry/kb-docs/kb-uri).
+- Read [ROM Cartridge Contract](kb://entry/kb-docs/rom-contract) and [Security Model](kb://entry/kb-docs/security-model).

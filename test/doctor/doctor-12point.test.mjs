@@ -14,6 +14,7 @@ import { encryptScryptVault, writeScryptVaultFile } from '../../src/bootstrap/ke
 import { writeMcpConfig } from '../../src/bootstrap/mcp-writers.mjs';
 import {
   ALL_INSTRUCTION_FILES,
+  DEFAULT_DOCS_PACK_FIXTURE,
   SHARED_INSTRUCTION_FILES,
   materializeInstructionFiles,
   verifyInstructionParity,
@@ -627,6 +628,91 @@ describe('PA-030 security regressions: kb doctor false-pass hardening', () => {
       assert.match(doc10.detail, /group\/world write/);
     } finally {
       env.cleanup();
+    }
+  });
+});
+
+describe('DOC-02 optional bootstrap parity and strict zero-symlink enforcement', () => {
+  it('passes in a clean directory with zero symlinks and no instruction files', async () => {
+    const dir = makeTempDir('kb-doc02-clean-');
+    try {
+      fs.writeFileSync(path.join(dir, 'README.md'), '# Unrelated repo\n', 'utf8');
+      const res = await checkDoc02InstructionParity({ instructionDir: dir });
+      assert.equal(res.status, 'pass', res.detail);
+      assert.match(res.detail, /No symlinks found/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when any symlink exists in a directory without instruction files', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('POSIX symlink test');
+      return;
+    }
+    const dir = makeTempDir('kb-doc02-sym-');
+    try {
+      fs.writeFileSync(path.join(dir, 'notes.md'), '# Notes\n', 'utf8');
+      fs.symlinkSync(path.join(dir, 'notes.md'), path.join(dir, 'notes-link.md'));
+      const res = await checkDoc02InstructionParity({ instructionDir: dir });
+      assert.equal(res.status, 'fail');
+      assert.match(res.detail, /notes-link\.md/);
+
+      // Nested broken symlink must also fail
+      fs.unlinkSync(path.join(dir, 'notes-link.md'));
+      fs.mkdirSync(path.join(dir, 'sub'));
+      fs.symlinkSync(path.join(dir, 'missing'), path.join(dir, 'sub', 'dangling'));
+      const brokenRes = await checkDoc02InstructionParity({ instructionDir: dir });
+      assert.equal(brokenRes.status, 'fail');
+      assert.match(brokenRes.detail, /dangling/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on partial or drifted instruction files even without explicit docsPackDir', async () => {
+    const dir = makeTempDir('kb-doc02-partial-');
+    try {
+      // Partial set (only AGENTS.md)
+      materializeInstructionFiles(dir);
+      fs.unlinkSync(path.join(dir, 'CLAUDE.md'));
+      const partialRes = await checkDoc02InstructionParity({ instructionDir: dir });
+      assert.equal(partialRes.status, 'fail');
+      assert.match(partialRes.detail, /CLAUDE\.md/);
+
+      // Full valid set passes
+      materializeInstructionFiles(dir);
+      const validRes = await checkDoc02InstructionParity({ instructionDir: dir });
+      assert.equal(validRes.status, 'pass', validRes.detail);
+
+      // Drifted content fails
+      fs.appendFileSync(path.join(dir, 'SKILL.md'), '\n# drifted\n', 'utf8');
+      const driftRes = await checkDoc02InstructionParity({ instructionDir: dir });
+      assert.equal(driftRes.status, 'fail');
+      assert.match(driftRes.detail, /SKILL\.md/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when explicit docs-pack or requireInstructions is set and instruction files are missing', async () => {
+    const dir = makeTempDir('kb-doc02-explicit-');
+    try {
+      const explicitPackRes = await checkDoc02InstructionParity({
+        instructionDir: dir,
+        docsPackDir: DEFAULT_DOCS_PACK_FIXTURE,
+      });
+      assert.equal(explicitPackRes.status, 'fail');
+      assert.match(explicitPackRes.detail, /missing:.*AGENTS\.md/);
+
+      const requiredRes = await checkDoc02InstructionParity({
+        instructionDir: dir,
+        requireInstructions: true,
+      });
+      assert.equal(requiredRes.status, 'fail');
+      assert.match(requiredRes.detail, /missing:.*AGENTS\.md/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

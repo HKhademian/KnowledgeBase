@@ -1,22 +1,22 @@
-{"phrase":"agent setup","count":1,"ids":["kb-public/skill"]}
-{"phrase":"cli flags","count":1,"ids":["kb-public/cli-reference"]}
-{"phrase":"derived index","count":1,"ids":["kb-public/pack-format"]}
-{"phrase":"dry run confirmation","count":1,"ids":["kb-public/security-model"]}
-{"phrase":"ed25519 signing","count":1,"ids":["kb-public/security-model"]}
-{"phrase":"extension package","count":1,"ids":["kb-public/rom-contract"]}
-{"phrase":"install kb","count":1,"ids":["kb-public/quickstart"]}
-{"phrase":"kb commands","count":1,"ids":["kb-public/cli-reference"]}
-{"phrase":"kb uri grammar","count":1,"ids":["kb-public/kb-uri"]}
-{"phrase":"line 1 header","count":1,"ids":["kb-public/pack-format"]}
-{"phrase":"links jsonl","count":1,"ids":["kb-public/kb-uri"]}
-{"phrase":"local ipc","count":1,"ids":["kb-public/security-model"]}
-{"phrase":"local knowledge base","count":1,"ids":["kb-public/overview"]}
-{"phrase":"markdown only prose","count":1,"ids":["kb-public/pack-format"]}
-{"phrase":"markdown packs","count":1,"ids":["kb-public/overview"]}
-{"phrase":"mcp server","count":1,"ids":["kb-public/mcp-guide"]}
-{"phrase":"meta envelope","count":1,"ids":["kb-public/mcp-guide"]}
-{"phrase":"mount static pack","count":1,"ids":["kb-public/quickstart"]}
-{"phrase":"public only","count":1,"ids":["kb-public/kb-uri"]}
-{"phrase":"read only profile","count":1,"ids":["kb-public/mcp-guide"]}
-{"phrase":"rom json","count":1,"ids":["kb-public/rom-contract"]}
-{"phrase":"setup guide","count":1,"ids":["kb-public/skill"]}
+{"phrase":"agent setup","count":1,"ids":["kb-docs/skill"]}
+{"phrase":"cli flags","count":1,"ids":["kb-docs/cli-reference"]}
+{"phrase":"derived index","count":1,"ids":["kb-docs/pack-format"]}
+{"phrase":"dry run confirmation","count":1,"ids":["kb-docs/security-model"]}
+{"phrase":"ed25519 signing","count":1,"ids":["kb-docs/security-model"]}
+{"phrase":"extension package","count":1,"ids":["kb-docs/rom-contract"]}
+{"phrase":"install kb","count":1,"ids":["kb-docs/quickstart"]}
+{"phrase":"kb commands","count":1,"ids":["kb-docs/cli-reference"]}
+{"phrase":"kb uri grammar","count":1,"ids":["kb-docs/kb-uri"]}
+{"phrase":"line 1 header","count":1,"ids":["kb-docs/pack-format"]}
+{"phrase":"links jsonl","count":1,"ids":["kb-docs/kb-uri"]}
+{"phrase":"local ipc","count":1,"ids":["kb-docs/security-model"]}
+{"phrase":"local knowledge base","count":1,"ids":["kb-docs/overview"]}
+{"phrase":"markdown only prose","count":1,"ids":["kb-docs/pack-format"]}
+{"phrase":"markdown packs","count":1,"ids":["kb-docs/overview"]}
+{"phrase":"mcp server","count":1,"ids":["kb-docs/mcp-guide"]}
+{"phrase":"meta envelope","count":1,"ids":["kb-docs/mcp-guide"]}
+{"phrase":"mount static pack","count":1,"ids":["kb-docs/quickstart"]}
+{"phrase":"public only","count":1,"ids":["kb-docs/kb-uri"]}
+{"phrase":"read only profile","count":1,"ids":["kb-docs/mcp-guide"]}
+{"phrase":"rom json","count":1,"ids":["kb-docs/rom-contract"]}
+{"phrase":"setup guide","count":1,"ids":["kb-docs/skill"]}

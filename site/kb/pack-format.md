@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-public/pack-format","title":"Pack Format","category":"specification","tags":["pack","jsonl","markdown","index"],"phrases":["markdown only prose","line 1 header","derived index"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/kb-uri"},{"rel":"see_also","target":"kb://entry/kb-public/overview"}]} -->
+<!-- kb: {"id":"kb-docs/pack-format","title":"Pack Format","category":"specification","tags":["pack","jsonl","markdown","index"],"phrases":["markdown only prose","line 1 header","derived index"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/kb-uri"},{"rel":"see_also","target":"kb://entry/kb-docs/overview"}]} -->
 # Pack Format
 
 A KnowledgeBase pack is a directory containing a `pack.json` manifest, UTF-8 Markdown files with LF line endings, optional sidecar files, and a generated `index/` directory.
@@ -14,7 +14,7 @@ Human-readable prose belongs only in `.md` files. JSON and JSONL files reject pr
 ```json
 {
   "schemaVersion": 1,
-  "packId": "kb-public",
+  "packId": "kb-docs",
   "title": "KnowledgeBase Public Documentation",
   "version": "0.1.0",
   "trust": "official",
@@ -28,7 +28,7 @@ Human-readable prose belongs only in `.md` files. JSON and JSONL files reject pr
 Each `.md` entry starts on line 1 with a single-line HTML comment containing valid JSON (up to 4,096 bytes):
 
 ```markdown
-<!-- kb: {"id":"kb-public/example","title":"Example","category":"guides","tags":["example"],"phrases":["example phrase"],"updatedAt":"2027-01-01T00:00:00Z"} -->
+<!-- kb: {"id":"kb-docs/example","title":"Example","category":"guides","tags":["example"],"phrases":["example phrase"],"updatedAt":"2027-01-01T00:00:00Z"} -->
 ```
 
 - `id` must start with `<packId>/`.
@@ -49,5 +49,5 @@ Running `kb index rebuild` writes UTF-8 LF files under `index/`:
 - `entries.jsonl`: Entry metadata (targeting at most 250 bytes per row, excluding `sha256` and `byteLength`).
 - `categories.jsonl`, `tags.jsonl`, and `phrases.jsonl`: Inverted lookup indexes for filtering.
 - `hashes.jsonl`: SHA-256 digests, file lengths, header lengths, and optional summary byte ranges for HTTP range reads.
-- `links.jsonl`: Extracted `kb://` links (see [kb:// URI Grammar](kb://entry/kb-public/kb-uri)).
+- `links.jsonl`: Extracted `kb://` links (see [kb:// URI Grammar](kb://entry/kb-docs/kb-uri)).
 - Optional `*.jsonl.gz` siblings for compressed static HTTP delivery.

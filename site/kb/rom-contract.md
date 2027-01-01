@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-public/rom-contract","title":"ROM Cartridge Contract","category":"architecture","tags":["rom","extensibility","plugins"],"phrases":["rom json","extension package"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-public/overview"}]} -->
+<!-- kb: {"id":"kb-docs/rom-contract","title":"ROM Cartridge Contract","category":"architecture","tags":["rom","extensibility","plugins"],"phrases":["rom json","extension package"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-docs/overview"}]} -->
 # ROM Cartridge Contract
 
 Domain-specific workflows, parsers, and integrations ship as separate **ROM packages** instead of being built into the core `kb` tool.
@@ -44,4 +44,4 @@ kb rom validate ./path/to/rom
 kb rom run <romId> -- <args...>
 ```
 
-See [MCP Server Guide](kb://entry/kb-public/mcp-guide) for details on how core tools and ROM endpoints run side by side.
+See [MCP Server Guide](kb://entry/kb-docs/mcp-guide) for details on how core tools and ROM endpoints run side by side.

@@ -37,6 +37,7 @@ import {
   verifyMcpConfigParity,
 } from '../bootstrap/mcp-writers.mjs';
 import {
+  ALL_INSTRUCTION_FILES,
   DEFAULT_DOCS_PACK_FIXTURE,
   PACK_INSTRUCTION_IDS,
   verifyInstructionParity,
@@ -492,16 +493,132 @@ function resolveDoctorDocsPackDir(opts = {}) {
   return DEFAULT_DOCS_PACK_FIXTURE;
 }
 
+function hasExplicitDocsPack(opts = {}) {
+  return (
+    opts.requireInstructions === true ||
+    (typeof opts.docsPackDir === 'string' && opts.docsPackDir.trim().length > 0) ||
+    (typeof opts.packDir === 'string' && opts.packDir.trim().length > 0) ||
+    (typeof opts.templates?.packDir === 'string' && opts.templates.packDir.trim().length > 0)
+  );
+}
+
+function walkSymlinksExcluding(rootDir, maxEntries = 20000) {
+  const stack = [rootDir];
+  let scanned = 0;
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      return { symlink: null, error: `Unable to read directory ${dir}: ${err.message}` };
+    }
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      scanned += 1;
+      if (scanned > maxEntries) {
+        return { symlink: null, error: `Directory traversal limit exceeded under ${rootDir}` };
+      }
+      const abs = path.join(dir, entry.name);
+      let stat;
+      try {
+        stat = fs.lstatSync(abs);
+      } catch (err) {
+        return { symlink: null, error: `Unable to inspect ${abs}: ${err.message}` };
+      }
+      if (stat.isSymbolicLink()) {
+        return { symlink: path.relative(rootDir, abs) || entry.name, error: null };
+      }
+      if (stat.isDirectory()) stack.push(abs);
+    }
+  }
+  return { symlink: null, error: null };
+}
+
 // DOC-02: Zero-symlink & per-file SHA-256 parity against the mounted docs pack
 export async function checkDoc02InstructionParity(opts = {}) {
   const id = 'DOC-02';
   const name = 'Zero-symlink & instruction pack SHA-256 parity';
   const targetDir = opts.instructionDir ?? opts.repoRoot ?? resolveKbHome(opts);
+  const resolvedTarget = path.resolve(targetDir);
+  const explicitParity = hasExplicitDocsPack(opts);
+
+  // Zero-symlink check is always strict, even when instruction files are not bootstrapped yet.
+  const targetCheck = lstatNoSymlink(resolvedTarget, 'Target directory');
+  if (!targetCheck.ok) {
+    return makeCheckResult(
+      id,
+      name,
+      'fail',
+      `Instruction target directory failed symlink check: ${targetCheck.reason}`,
+      'Replace symbolic links in the target directory with regular files'
+    );
+  }
+  if (targetCheck.exists && !targetCheck.stat.isDirectory()) {
+    return makeCheckResult(
+      id,
+      name,
+      'fail',
+      `Instruction target path is not a directory: ${resolvedTarget}`,
+      'Pass a regular directory path to --dir'
+    );
+  }
+
+  let presentInstructionFiles = [];
+  if (targetCheck.exists) {
+    const interior = walkSymlinksExcluding(resolvedTarget);
+    if (interior.error) {
+      return makeCheckResult(
+        id,
+        name,
+        'fail',
+        `Unable to scan target directory for symlinks: ${interior.error}`,
+        'Ensure the target directory is readable and contains only regular files and directories'
+      );
+    }
+    if (interior.symlink) {
+      return makeCheckResult(
+        id,
+        name,
+        'fail',
+        `Symlink found in target directory: ${interior.symlink}`,
+        'Replace symbolic links in the target directory with regular files'
+      );
+    }
+
+    for (const fileName of ALL_INSTRUCTION_FILES) {
+      const candidate = path.join(resolvedTarget, fileName);
+      try {
+        fs.lstatSync(candidate);
+        presentInstructionFiles.push(fileName);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') {
+          return makeCheckResult(
+            id,
+            name,
+            'fail',
+            `Unable to inspect ${fileName}: ${err.message}`,
+            'Ensure instruction file paths are readable regular files'
+          );
+        }
+      }
+    }
+  }
+
+  if (!explicitParity && presentInstructionFiles.length === 0) {
+    return makeCheckResult(
+      id,
+      name,
+      'pass',
+      'No symlinks found; instruction files are not bootstrapped in this directory yet'
+    );
+  }
+
   const docsPackDir = resolveDoctorDocsPackDir(opts);
 
   let parity;
   try {
-    parity = verifyInstructionParity(targetDir, {
+    parity = verifyInstructionParity(resolvedTarget, {
       ...(opts.templates ?? {}),
       packDir: docsPackDir,
     });
@@ -511,7 +628,7 @@ export async function checkDoc02InstructionParity(opts = {}) {
       name,
       'fail',
       `Instruction packParity verification error: ${err.message}`,
-      'Mount a valid kb-docs pack with PACK_INSTRUCTION_IDS entries and run `kb bootstrap`'
+      'Provide a valid docs pack containing kb-docs/agent-instructions, kb-docs/locks, and kb-docs/skill'
     );
   }
 
@@ -537,7 +654,7 @@ export async function checkDoc02InstructionParity(opts = {}) {
       name,
       'fail',
       `Instruction file packParity failed (${reasons.join('; ') || parity.reason})`,
-      `Ensure docs pack supplies ${[...new Set(Object.values(PACK_INSTRUCTION_IDS))].join(', ')} and re-materialize via kb bootstrap`
+      `Ensure docs pack supplies ${[...new Set(Object.values(PACK_INSTRUCTION_IDS))].join(', ')} and run kb bootstrap --docs-pack <path> --dir <target>`
     );
   }
 
