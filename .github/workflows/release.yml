@@ -41,8 +41,9 @@ jobs:
           VERSION="${RELEASE_TAG#v}"
           EXPIRES_AT="$(node -e "const d=new Date(); d.setUTCDate(d.getUTCDate()+90); console.log(d.toISOString().replace(/\.\d{3}Z$/,'Z'));")"
           PUBLISHED_AT="$(node -e "console.log(new Date().toISOString().replace(/\.\d{3}Z$/,'Z'));")"
-          mkdir -p dist/stage dist/release
+          mkdir -p dist/stage/test/fixtures dist/release
           cp -R bin src package.json dist/stage/
+          cp -R test/fixtures/kb-docs-pack dist/stage/test/fixtures/
           npm run release:build -- \
             --source dist/stage \
             --out dist/release \

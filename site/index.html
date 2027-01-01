@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="tdm-reservation" content="1">
+  <title>KnowledgeBase — Pure-Node Zero-Dependency KB Microkernel</title>
+  <meta name="description" content="KnowledgeBase (kb) is a domain-agnostic, local-first, zero-trust knowledge microkernel written in pure Node.js with zero runtime dependencies.">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#overview">
+        <img src="./icon.svg" alt="KnowledgeBase mark" width="26" height="26">
+        <span>KnowledgeBase</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#overview">Overview</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#explore">Explore KB</a>
+        <a href="#security">Security</a>
+        <a href="#license">License</a>
+        <a href="https://github.com/HKhademian/knowledgebase" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section id="overview" class="hero">
+      <div class="wrap">
+        <h1>Local-first knowledge packs, zero dependencies.</h1>
+        <p class="lead">
+          KnowledgeBase (<code>kb</code>) is a pure-Node.js zero-dependency KB microkernel for federated Markdown knowledge packs across static files, HTTP hosts, REST APIs, and Git repositories.
+          It pairs deterministic JSONL indexes with a zero-TCP local IPC daemon (<code>kb-daemon</code>) and a read-only-by-default stdio MCP server.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="#explore">Explore the KB</a>
+          <a class="btn" href="#quickstart">Quickstart</a>
+        </div>
+        <div class="code-wrap">
+          <button class="btn btn-sm copy-btn" type="button" data-copy-target="hero-cmd">Copy</button>
+          <pre><code id="hero-cmd">git clone https://github.com/HKhademian/knowledgebase.git &amp;&amp; cd knowledgebase
+node bin/kb.mjs --help</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="pillars-heading">
+      <div class="wrap">
+        <h2 id="pillars-heading">Design Principles</h2>
+        <p class="section-intro">
+          Built for predictable latency, strict containment, and clean separation between knowledge data and domain tooling.
+        </p>
+        <div class="grid-3">
+          <article class="card">
+            <h3>Minimal &amp; Zero-Dep</h3>
+            <p>Pure Node.js (&gt;= 20) standard library only. No runtime packages, no frameworks, fast cold starts, and low daemon RSS.</p>
+          </article>
+          <article class="card">
+            <h3>Markdown-Only Prose</h3>
+            <p>All prose lives strictly in UTF-8 LF <code>.md</code> files. JSONL manifests and derived indexes hold only lean metadata, hashes, and <code>kb://</code> links.</p>
+          </article>
+          <article class="card">
+            <h3>Mountable ROMs</h3>
+            <p>Domain-specific workflows ship as sibling <code>rom.jsonl</code> cartridges with separate <code>&lt;rom&gt;_*</code> MCP servers instead of bloating the core.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" aria-labelledby="quickstart-heading">
+      <div class="wrap">
+        <h2 id="quickstart-heading">Quickstart</h2>
+        <p class="section-intro">
+          Inspect the CLI, bootstrap an MCP host configuration, and run diagnostics against your local state.
+        </p>
+        <div class="code-wrap">
+          <button class="btn btn-sm copy-btn" type="button" data-copy-target="qs-cmd">Copy</button>
+          <pre><code id="qs-cmd">kb --version
+kb doctor
+kb bootstrap mcp --host vscode --config ./.vscode/mcp.json
+kb mcp</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="explore" aria-labelledby="explore-heading">
+      <div class="wrap">
+        <h2 id="explore-heading">Explore the Live KB Pack</h2>
+        <p class="section-intro">
+          This site serves a real static KnowledgeBase pack at <code>./kb/</code>. Search and tag filtering run strictly over the derived JSONL index; Markdown files are fetched only when selected.
+        </p>
+
+        <div class="explorer-bar">
+          <input id="kb-search" class="search-input" type="search" placeholder="Filter by title, id, category, or tag..." aria-label="Search KB entries">
+          <span id="kb-pack-meta" class="pack-meta">Loading index...</span>
+        </div>
+
+        <div id="kb-tags" class="tag-bar" aria-label="Filter by tag"></div>
+
+        <div class="explorer-grid">
+          <ul id="kb-list" class="entry-list" aria-label="KB entries"></ul>
+          <article class="reader" aria-live="polite">
+            <div id="kb-reader-meta" class="reader-meta">
+              <span class="badge">index loaded &middot; zero bodies fetched</span>
+            </div>
+            <div id="kb-reader-body" class="reader-body">
+              <p class="reader-empty">Select an entry on the left to fetch and read its Markdown document.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="mount-box">
+          <h3>Mount this pack in your CLI</h3>
+          <p>Register this site's live <code>./kb/</code> pack as a read-only <code>static-http</code> source (two-step dry-run wall):</p>
+          <div class="code-wrap">
+            <button class="btn btn-sm copy-btn" type="button" data-copy-target="mount-snippet">Copy</button>
+            <pre><code id="mount-snippet">kb source add kb-public \
+  --backend static --transport static-http \
+  --uri https://hkhademian.github.io/knowledgebase/kb \
+  --trust official --mode ro --dry-run</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="security" aria-labelledby="security-heading">
+      <div class="wrap">
+        <h2 id="security-heading">Security</h2>
+        <p class="section-intro">
+          KnowledgeBase enforces fail-closed boundaries across local IPC, remote transports, and MCP tool surfaces.
+        </p>
+        <ul class="plain-list">
+          <li><strong>Zero-TCP local IPC</strong>: <code>kb-daemon</code> binds to a user-scoped Unix domain socket or Windows named pipe with a bounded idle TTL (<code>10s..24h</code>, default <code>60m</code>).</li>
+          <li><strong>Read-only default MCP</strong>: Exposes 5 read-only tools by default; the 14-tool write surface requires explicit opt-in and workspace containment.</li>
+          <li><strong>Guarded mutations &amp; updates</strong>: Two-step dry-run tokens for remote mutations, <code>expectedSha256</code> CAS writes, SSRF/Git/mirror guards, and Ed25519 signed release verification.</li>
+        </ul>
+        <p style="margin-top:16px;font-size:14px;">
+          Report security issues privately per <a href="https://github.com/HKhademian/knowledgebase/blob/dev/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>.
+        </p>
+      </div>
+    </section>
+
+    <section id="license" aria-labelledby="license-heading">
+      <div class="wrap">
+        <h2 id="license-heading">License</h2>
+        <p class="section-intro">
+          KnowledgeBase is strictly proprietary, <strong>All Rights Reserved</strong> software. Public visibility does not grant any license or permission to use, execute, copy, modify, or redistribute the software without a separate prior written agreement signed by the Maintainer.
+        </p>
+        <p style="margin:0;font-size:14px;">
+          See <a href="https://github.com/HKhademian/knowledgebase/blob/dev/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a> and <a href="https://github.com/HKhademian/knowledgebase/blob/dev/TERMS_OF_USE.md" target="_blank" rel="noopener noreferrer">TERMS_OF_USE.md</a> for governing terms.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>Copyright (c) 2026-2027 Hossain Khademian. All rights reserved.</span>
+      <div class="footer-links">
+        <a href="https://github.com/HKhademian/knowledgebase/blob/dev/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a>
+        <a href="https://github.com/HKhademian/knowledgebase/blob/dev/TERMS_OF_USE.md" target="_blank" rel="noopener noreferrer">TERMS_OF_USE.md</a>
+        <a href="https://github.com/HKhademian/knowledgebase/blob/dev/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>
+        <a href="https://github.com/HKhademian/knowledgebase" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

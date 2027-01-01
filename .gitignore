@@ -1,0 +1,25 @@
+# Dependencies & Node
+node_modules/
+npm-debug.log*
+.npm/
+
+# Build & release outputs
+dist/
+coverage/
+*.tgz
+
+# Local KB runtime & scratch
+.kb/
+.tmp/
+tmp/
+*.tmp
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*.local
+.idea/
+*.swp
+*.swo

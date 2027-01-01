@@ -65,10 +65,18 @@ jobs:
         shell: pwsh
         run: |
           $wslExe = Get-Command wsl.exe -ErrorAction SilentlyContinue
+          $wslReady = $false
           if ($wslExe) {
-            node scripts/ci/probe-platform.mjs --leg wsl2
+            & $wslExe.Source --status *> $null
+            if ($LASTEXITCODE -eq 0) {
+              $wslReady = $true
+            }
+          }
+          if ($wslReady) {
+            & $wslExe.Source -- node scripts/ci/probe-platform.mjs --leg wsl2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            node scripts/ci/probe-platform.mjs --leg wsl2
+            Write-Host "wsl2 probe: skipped (WSL not installed on runner)"
           }
           node --test test/ci/platform-matrix.test.mjs test/ci/cross-os-negative.test.mjs
           npm run check:zero-leak

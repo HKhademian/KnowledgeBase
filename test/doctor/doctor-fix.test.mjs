@@ -50,13 +50,15 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
 
       // Loose sources.jsonl (0644) -> tightened to 0600; read-only 0444 -> 0400 (never adds 0200);
       // already-tight 0400 -> untouched
+      const docsPackCopy = path.join(root, 'kb-docs-pack');
+      fs.cpSync(DEFAULT_DOCS_PACK_FIXTURE, docsPackCopy, { recursive: true });
       writeSources(
         [
           {
             id: 'local-team',
             backend: 'static',
             transport: 'static-fs',
-            uri: DEFAULT_DOCS_PACK_FIXTURE,
+            uri: docsPackCopy,
             trust: 'team',
             mode: 'ro',
             enabled: true,
@@ -248,6 +250,8 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
     fs.mkdirSync(pointerDir, { recursive: true });
 
     try {
+      const docsPackCopy = path.join(sandbox.root, 'kb-docs-pack');
+      fs.cpSync(DEFAULT_DOCS_PACK_FIXTURE, docsPackCopy, { recursive: true });
       const vscodeCfg = path.join(sandbox.workspace, '.vscode', 'mcp.json');
       const manifest = {
         schemaVersion: 1,
@@ -259,7 +263,7 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
             id: 'kb-docs',
             backend: 'static',
             transport: 'static-fs',
-            uri: DEFAULT_DOCS_PACK_FIXTURE,
+            uri: docsPackCopy,
             trust: 'team',
             mode: 'ro',
           },
@@ -287,7 +291,7 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
         '--dir',
         sandbox.workspace,
         '--docs-pack',
-        DEFAULT_DOCS_PACK_FIXTURE,
+        docsPackCopy,
         '--json',
       ]);
       assert.equal(boot.code, 0, boot.stdout + boot.stderr);
@@ -332,7 +336,7 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
           '--dir',
           sandbox.workspace,
           '--docs-pack',
-          DEFAULT_DOCS_PACK_FIXTURE,
+          docsPackCopy,
           '--json',
         ]);
         assert.notEqual(failedBoot.code, 0, 'bootstrap --pointer must exit non-zero when doctorReport.fixes.ok is false');
