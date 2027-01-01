@@ -1,3 +1,4 @@
+{"tag":"agent","count":1,"ids":["kb-public/skill"]}
 {"tag":"cli","count":2,"ids":["kb-public/cli-reference","kb-public/quickstart"]}
 {"tag":"commands","count":1,"ids":["kb-public/cli-reference"]}
 {"tag":"design","count":1,"ids":["kb-public/overview"]}
@@ -9,7 +10,7 @@
 {"tag":"jsonl","count":1,"ids":["kb-public/pack-format"]}
 {"tag":"links","count":1,"ids":["kb-public/kb-uri"]}
 {"tag":"markdown","count":1,"ids":["kb-public/pack-format"]}
-{"tag":"mcp","count":1,"ids":["kb-public/mcp-guide"]}
+{"tag":"mcp","count":2,"ids":["kb-public/mcp-guide","kb-public/skill"]}
 {"tag":"microkernel","count":1,"ids":["kb-public/overview"]}
 {"tag":"overview","count":1,"ids":["kb-public/overview"]}
 {"tag":"pack","count":1,"ids":["kb-public/pack-format"]}
@@ -18,7 +19,9 @@
 {"tag":"reference","count":1,"ids":["kb-public/cli-reference"]}
 {"tag":"rom","count":1,"ids":["kb-public/rom-contract"]}
 {"tag":"security","count":1,"ids":["kb-public/security-model"]}
+{"tag":"setup","count":1,"ids":["kb-public/skill"]}
 {"tag":"signing","count":1,"ids":["kb-public/security-model"]}
+{"tag":"skill","count":1,"ids":["kb-public/skill"]}
 {"tag":"ssrf","count":1,"ids":["kb-public/security-model"]}
 {"tag":"stdio","count":1,"ids":["kb-public/mcp-guide"]}
 {"tag":"tools","count":1,"ids":["kb-public/mcp-guide"]}

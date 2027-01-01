@@ -19,3 +19,6 @@
 {"from":"kb://entry/kb-public/rom-contract","rel":"see_also","to":"kb://entry/kb-public/overview","line":1}
 {"from":"kb://entry/kb-public/security-model","rel":"see_also","to":"kb://entry/kb-public/cli-reference","line":1}
 {"from":"kb://entry/kb-public/security-model","rel":"see_also","to":"kb://entry/kb-public/mcp-guide","line":1}
+{"from":"kb://entry/kb-public/skill","rel":"see_also","to":"kb://entry/kb-public/mcp-guide","line":1}
+{"from":"kb://entry/kb-public/skill","rel":"see_also","to":"kb://entry/kb-public/quickstart","line":1}
+{"from":"kb://entry/kb-public/skill","rel":"see_also","to":"kb://entry/kb-public/security-model","line":1}

@@ -40,7 +40,10 @@ npm test
 
 ## Public Website & Live KB Pack
 
-The static website and dogfooded documentation pack live in [`./site/`](site/index.html) and [`./site/kb/`](site/kb/README.md).
+- **Live site**: https://hkhademian.github.io/knowledgebase/
+- **Agent setup skill**: [SKILL.md](https://hkhademian.github.io/knowledgebase/SKILL.md)
+- **Machine directory**: [llms.txt](https://hkhademian.github.io/knowledgebase/llms.txt)
+- **Local source**: [`./site/`](site/index.html) and dogfooded documentation pack [`./site/kb/README.md`](site/kb/README.md)
 
 ## Security
 

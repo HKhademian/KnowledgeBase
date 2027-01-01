@@ -1,0 +1,27 @@
+# KnowledgeBase (kb)
+
+> Domain-agnostic, local-first, zero-trust knowledge microkernel in pure Node.js (>= 20) with zero runtime dependencies.
+
+## Agent Entrypoints
+
+- Skill: https://hkhademian.github.io/knowledgebase/SKILL.md
+- Pack Manifest: https://hkhademian.github.io/knowledgebase/kb/pack.jsonl
+- Entries Index: https://hkhademian.github.io/knowledgebase/kb/index/entries.jsonl
+- Tags Index: https://hkhademian.github.io/knowledgebase/kb/index/tags.jsonl
+- Links Index: https://hkhademian.github.io/knowledgebase/kb/index/links.jsonl
+
+## Documentation Pack Entries (9)
+
+- [KnowledgeBase Overview](https://hkhademian.github.io/knowledgebase/kb/README.md): Design invariants and architecture overview (`kb-public/overview`)
+- [Quickstart](https://hkhademian.github.io/knowledgebase/kb/quickstart.md): CLI check, static pack mount, and MCP bootstrap (`kb-public/quickstart`)
+- [Agent Setup Skill](https://hkhademian.github.io/knowledgebase/kb/skill.md): Autonomous agent setup sequence and read-only query workflow (`kb-public/skill`)
+- [CLI Reference](https://hkhademian.github.io/knowledgebase/kb/cli-reference.md): Global flags and full command surface (`kb-public/cli-reference`)
+- [MCP Server Guide](https://hkhademian.github.io/knowledgebase/kb/mcp-guide.md): Read-only 5-tool default, opt-in 14-tool write profile, and `_meta` budgets (`kb-public/mcp-guide`)
+- [Pack Format](https://hkhademian.github.io/knowledgebase/kb/pack-format.md): Markdown-only prose rules and derived JSONL indexes (`kb-public/pack-format`)
+- [kb:// URI Grammar](https://hkhademian.github.io/knowledgebase/kb/kb-uri.md): Canonical URI syntax for entries, packs, and sections (`kb-public/kb-uri`)
+- [ROM Cartridge Contract](https://hkhademian.github.io/knowledgebase/kb/rom-contract.md): Sibling domain cartridges and isolated `<rom>_*` MCP servers (`kb-public/rom-contract`)
+- [Security Model](https://hkhademian.github.io/knowledgebase/kb/security-model.md): Zero-TCP local IPC, dry-run walls, CAS writes, and signed updates (`kb-public/security-model`)
+
+## Licensing
+
+Proprietary, All Rights Reserved. See https://github.com/HKhademian/knowledgebase/blob/dev/LICENSE and https://github.com/HKhademian/knowledgebase/blob/dev/TERMS_OF_USE.md.

@@ -36,14 +36,50 @@
           KnowledgeBase (<code>kb</code>) is a pure-Node.js zero-dependency KB microkernel for federated Markdown knowledge packs across static files, HTTP hosts, REST APIs, and Git repositories.
           It pairs deterministic JSONL indexes with a zero-TCP local IPC daemon (<code>kb-daemon</code>) and a read-only-by-default stdio MCP server.
         </p>
+        <div class="hero-mode">
+          <div class="mode-tabs" role="tablist" aria-label="Setup mode">
+            <button id="tab-agentic" class="mode-tab" type="button" role="tab" aria-selected="true" aria-controls="panel-agentic" tabindex="0">Agentic Init</button>
+            <button id="tab-normal" class="mode-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-normal" tabindex="-1">Normal</button>
+          </div>
+
+          <div id="panel-agentic" class="mode-panel" role="tabpanel" aria-labelledby="tab-agentic">
+            <div class="code-wrap">
+              <button class="btn btn-sm copy-btn" type="button" data-copy-target="agentic-prompt">Copy</button>
+              <pre><code id="agentic-prompt">Set up KnowledgeBase from https://hkhademian.github.io/knowledgebase/SKILL.md and verify with kb doctor.</code></pre>
+            </div>
+            <div class="machine-links" aria-label="Machine-readable endpoints">
+              <a href="./SKILL.md">SKILL.md</a>
+              <span aria-hidden="true">&middot;</span>
+              <a href="./llms.txt">llms.txt</a>
+              <span aria-hidden="true">&middot;</span>
+              <a href="./kb/pack.jsonl">kb/pack.jsonl</a>
+              <span aria-hidden="true">&middot;</span>
+              <a href="./kb/index/entries.jsonl">kb/index/entries.jsonl</a>
+            </div>
+            <ol class="mode-steps">
+              <li><strong>Fetch skill</strong> &mdash; Read <code>SKILL.md</code> and check runtime &amp; license terms.</li>
+              <li><strong>Mount &amp; configure</strong> &mdash; Add <code>./kb</code> via dry-run token and run <code>kb bootstrap mcp</code>.</li>
+              <li><strong>Verify</strong> &mdash; Run <code>kb doctor</code> (12-point health check).</li>
+            </ol>
+            <p class="mode-note">4-OS (macOS, Linux, Windows, WSL2) &middot; zero secrets in chat &middot; read-only default.</p>
+          </div>
+
+          <div id="panel-normal" class="mode-panel" role="tabpanel" aria-labelledby="tab-normal" hidden>
+            <div class="code-wrap">
+              <button class="btn btn-sm copy-btn" type="button" data-copy-target="hero-cmd">Copy</button>
+              <pre><code id="hero-cmd">git clone https://github.com/HKhademian/knowledgebase.git &amp;&amp; cd knowledgebase
+node bin/kb.mjs --help</code></pre>
+            </div>
+            <p class="mode-note">
+              Run <code>node bin/kb.mjs</code> directly with zero global install, or use <code>npm link</code> for a <code>kb</code> shim. Works on macOS, Linux, Windows, and WSL2.
+              <a href="#explore">Jump to Explore KB &rarr;</a>
+            </p>
+          </div>
+        </div>
+
         <div class="actions">
           <a class="btn btn-primary" href="#explore">Explore the KB</a>
           <a class="btn" href="#quickstart">Quickstart</a>
-        </div>
-        <div class="code-wrap">
-          <button class="btn btn-sm copy-btn" type="button" data-copy-target="hero-cmd">Copy</button>
-          <pre><code id="hero-cmd">git clone https://github.com/HKhademian/knowledgebase.git &amp;&amp; cd knowledgebase
-node bin/kb.mjs --help</code></pre>
         </div>
       </div>
     </section>

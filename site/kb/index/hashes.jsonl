@@ -6,3 +6,4 @@
 {"id":"kb-public/quickstart","sha256":"068ca07c57e5713a082f029c7e078f059db0f8d3e5e8cb622d1b52e39a5fcb99","byteLength":2067,"headerBytes":356}
 {"id":"kb-public/rom-contract","sha256":"e40277ff74db7d18c8a47f55a0eb752facd5573f9ee2b8ed59194c0dd93ad2cd","byteLength":2160,"headerBytes":390}
 {"id":"kb-public/security-model","sha256":"b9deae528e4fe307937c18584eed7b9a43dfd504912b1f65e4541bae5823a267","byteLength":2416,"headerBytes":386}
+{"id":"kb-public/skill","sha256":"7164361c0475bc7baa67153ae7552997c25c881e04653962b32e7d23d6e2188d","byteLength":2195,"headerBytes":423}

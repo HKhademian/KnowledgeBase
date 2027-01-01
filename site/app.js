@@ -28,7 +28,7 @@
         if (href.startsWith('kb://entry/')) {
           const target = href.slice(11).split(/[@#]/)[0];
           const a = el('a', '', label);
-          a.href = '#explore';
+          a.href = '#entry=' + encodeURI(target);
           a.addEventListener('click', (e) => { e.preventDefault(); onKb(target); });
           parent.appendChild(a);
         } else if (/^https?:\/\//.test(href)) {
@@ -134,11 +134,25 @@
     }
   }
 
-  async function openEntry(id) {
+  function getHashEntryId() {
+    const m = /^#entry=(.+)$/.exec(location.hash || '');
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]).trim() || null; } catch { return null; }
+  }
+
+  async function openEntry(id, opts = {}) {
     const e = S.entries.find((x) => x.id === id);
     const meta = $('kb-reader-meta'), body = $('kb-reader-body');
     if (!e || !meta || !body) return;
     S.id = e.id;
+    if (opts.updateHash !== false) {
+      const nextHash = '#entry=' + encodeURI(e.id);
+      if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+    }
+    if (opts.scroll) {
+      const sec = $('explore');
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
     renderList();
     clear(meta);
     const t = S.tags.get(e.id) || [];
@@ -182,11 +196,45 @@
     }
   }
 
+  function setupModeTabs() {
+    const list = document.querySelector('.mode-tabs[role="tablist"]');
+    if (!list) return;
+    const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+    const activate = (tab, focus) => {
+      for (const t of tabs) {
+        const on = t === tab;
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        const panel = $(t.getAttribute('aria-controls'));
+        if (panel) panel.hidden = !on;
+      }
+      if (focus) tab.focus();
+    };
+    tabs.forEach((t, i) => {
+      t.addEventListener('click', () => activate(t, false));
+      t.addEventListener('keydown', (e) => {
+        let next = null;
+        if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next !== null) { e.preventDefault(); activate(tabs[next], true); }
+      });
+    });
+  }
+
   async function init() {
+    setupModeTabs();
     setupCopy();
     const meta = $('kb-pack-meta'), search = $('kb-search');
     if (!meta || !search) return;
     search.addEventListener('input', (e) => { S.q = e.target.value; renderList(); });
+    window.addEventListener('hashchange', () => {
+      const target = getHashEntryId();
+      if (target && target !== S.id && S.entries.some((x) => x.id === target)) {
+        openEntry(target, { updateHash: false, scroll: true });
+      }
+    });
     try {
       const [pR, eR, tR] = await Promise.all([
         fetch(`${KB}/pack.jsonl`), fetch(`${KB}/index/entries.jsonl`), fetch(`${KB}/index/tags.jsonl`),
@@ -197,6 +245,10 @@
       for (const r of tRows) for (const id of r.ids || []) (S.tags.get(id) || S.tags.set(id, []).get(id)).push(r.tag);
       if (S.pack) meta.textContent = `${S.pack.packId} \u00b7 v${S.pack.version} \u00b7 trust=${S.pack.trust} \u00b7 ${S.entries.length} entries`;
       renderTags(); renderList();
+      const initial = getHashEntryId();
+      if (initial && S.entries.some((x) => x.id === initial)) {
+        openEntry(initial, { updateHash: false, scroll: true });
+      }
     } catch (err) {
       meta.textContent = `Index unavailable (${err.message}). Serve over HTTP to explore ./kb/.`;
     }
