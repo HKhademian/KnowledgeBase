@@ -239,20 +239,30 @@ export function backupBeforeReplace(targetPath, newContent, opts = {}) {
   };
 }
 
-function acquireOuterLock(kbHome) {
+function acquireOuterLock(kbHome, opts = {}) {
   const lockPath = path.join(kbHome, '.doctor-fix.lock');
+  const posix = isPosix(opts);
+  const uid = currentUid(opts);
   try {
     const stat = fs.lstatSync(lockPath);
     if (stat.isSymbolicLink()) {
       throw new Error('Outer lock path must not be a symbolic link');
     }
-    if (stat.isFile()) {
-      const raw = fs.readFileSync(lockPath, 'utf8').trim();
-      const holderPid = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : -1;
-      if (!isProcessAlive(holderPid)) {
-        fs.unlinkSync(lockPath);
-      }
+    if (!stat.isFile()) {
+      throw new Error('Outer lock path must be a regular file');
     }
+    if (posix && stat.uid !== uid) {
+      throw new Error(`Outer lock owner uid ${stat.uid} differs from current user ${uid}`);
+    }
+    const raw = fs.readFileSync(lockPath, 'utf8').trim();
+    if (!/^\d+$/.test(raw)) {
+      throw new Error('Outer lock file is empty or unparseable; refusing to unlink');
+    }
+    const holderPid = Number.parseInt(raw, 10);
+    if (holderPid <= 0 || isProcessAlive(holderPid)) {
+      throw new Error(`Outer lock is held by active pid ${holderPid}`);
+    }
+    fs.unlinkSync(lockPath);
   } catch (err) {
     if (!err || err.code !== 'ENOENT') {
       throw err;
@@ -344,11 +354,27 @@ export async function runFixes(opts = {}) {
   if (homeResult.created) {
     fixed.push({ action: 'create_kb_home_dirs', target: kbHome, mode: '0700' });
     recordAudit('create_kb_home_dirs', kbHome, 'fixed', 'created 0700 directory');
+  } else if (posix) {
+    const stat = homeResult.stat;
+    if (stat.uid !== uid) {
+      reported.push({
+        action: 'create_kb_home_dirs',
+        target: kbHome,
+        reason: `owner uid ${stat.uid} differs from current user ${uid}`,
+      });
+      recordAudit('create_kb_home_dirs', kbHome, 'reported', 'owner mismatch');
+      return { ok: false, kbHome, fixed, skipped, reported, audit };
+    }
+    if ((stat.mode & 0o077) !== 0) {
+      fs.chmodSync(kbHome, 0o700);
+      fixed.push({ action: 'create_kb_home_dirs', target: kbHome, mode: '0700' });
+      recordAudit('create_kb_home_dirs', kbHome, 'fixed', 'tightened kbHome mode to 0700');
+    }
   }
 
   let lockPath = null;
   try {
-    lockPath = acquireOuterLock(kbHome);
+    lockPath = acquireOuterLock(kbHome, opts);
   } catch (err) {
     reported.push({
       action: 'outer_lock',
@@ -439,19 +465,20 @@ export async function runFixes(opts = {}) {
         continue;
       }
       const perms = stat.mode & 0o777;
-      if ((perms & 0o077) !== 0 || (perms & 0o100) !== 0) {
-        fs.chmodSync(resolved, 0o600);
+      const tightenedMode = perms & 0o600;
+      if (perms !== tightenedMode) {
+        fs.chmodSync(resolved, tightenedMode);
         fixed.push({
           action: 'tighten_file_mode_0600',
           target: resolved,
           fromMode: `0${perms.toString(8)}`,
-          toMode: '0600',
+          toMode: `0${tightenedMode.toString(8)}`,
         });
         recordAudit(
           'tighten_file_mode_0600',
           resolved,
           'fixed',
-          `tightened 0${perms.toString(8)} to 0600`
+          `tightened 0${perms.toString(8)} to 0${tightenedMode.toString(8)}`
         );
       } else if (perms !== 0o600) {
         // Mode is already tighter (e.g. 0400): never loosen, report only

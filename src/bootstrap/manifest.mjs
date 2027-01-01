@@ -56,8 +56,44 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null;
 }
 
-function canonicalizeCandidatePath(rawPath) {
+function assertNoSymlinksUnderBase(baseDir, resolvedTarget, rawLabel) {
+  const resolvedBase = path.resolve(baseDir);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return;
+  }
+  const segments = rel.split(path.sep).filter((s) => s.length > 0);
+  let cursor = resolvedBase;
+  for (const seg of segments) {
+    cursor = path.join(cursor, seg);
+    let stat;
+    try {
+      stat = fs.lstatSync(cursor);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        break;
+      }
+      throw new BootstrapManifestError(`Unable to inspect bootstrap path '${rawLabel}': ${err?.message ?? err}`, {
+        code: 'KB_BOOTSTRAP_PATH_NOT_ALLOWED',
+        cause: err,
+      });
+    }
+    if (stat.isSymbolicLink()) {
+      throw new BootstrapManifestError(`Symbolic link rejected in bootstrap path: ${rawLabel}`, {
+        code: 'KB_BOOTSTRAP_PATH_NOT_ALLOWED',
+      });
+    }
+  }
+}
+
+function canonicalizeCandidatePath(rawPath, baseDirs = []) {
   const resolved = path.resolve(rawPath);
+  for (const baseDir of baseDirs) {
+    if (typeof baseDir === 'string' && baseDir.length > 0) {
+      assertNoSymlinksUnderBase(baseDir, resolved, rawPath);
+    }
+  }
+
   let current = resolved;
   const tail = [];
 
@@ -142,21 +178,36 @@ export function assertBootstrapPathAllowed(candidatePath, opts = {}) {
 
   const kbHome = resolveKbHome(opts);
   const canonicalKbHome = canonicalizeKbHome({ ...opts, home: kbHome });
+  const baseHome = opts.homedir ? path.resolve(opts.homedir) : os.homedir();
+  const symlinkBases = [kbHome, canonicalKbHome, baseHome];
+  if (typeof opts.workspaceDir === 'string' && opts.workspaceDir.trim().length > 0) {
+    symlinkBases.push(path.resolve(opts.workspaceDir));
+  }
+  if (opts.allowPackDirs === true && Array.isArray(opts.allowedPackDirs)) {
+    for (const rawDir of opts.allowedPackDirs) {
+      if (typeof rawDir === 'string' && rawDir.trim().length > 0) {
+        symlinkBases.push(path.resolve(rawDir));
+      }
+    }
+  }
+
   const resolvedInput = path.isAbsolute(candidatePath)
     ? candidatePath
     : path.resolve(kbHome, candidatePath);
-  const canonicalTarget = canonicalizeCandidatePath(resolvedInput);
+  const canonicalTarget = canonicalizeCandidatePath(resolvedInput, symlinkBases);
 
   if (isWithinDirectory(canonicalKbHome, canonicalTarget)) {
     return canonicalTarget;
   }
 
-  const allowedHarness = buildAllowlistedHarnessPaths(opts);
-  if (allowedHarness.has(canonicalTarget)) {
-    return canonicalTarget;
+  if (opts.allowHarnessPaths !== false) {
+    const allowedHarness = buildAllowlistedHarnessPaths(opts);
+    if (allowedHarness.has(canonicalTarget)) {
+      return canonicalTarget;
+    }
   }
 
-  if (Array.isArray(opts.allowedPackDirs)) {
+  if (opts.allowPackDirs === true && Array.isArray(opts.allowedPackDirs)) {
     for (const rawDir of opts.allowedPackDirs) {
       if (typeof rawDir !== 'string' || rawDir.trim().length === 0) continue;
       const canonicalAllowedDir = canonicalizeCandidatePath(rawDir);
@@ -201,7 +252,7 @@ export function parseBootstrapManifest(rawInput) {
     }
     manifest = rows[0];
   } else if (isPlainObject(rawInput)) {
-    manifest = JSON.parse(JSON.stringify(rawInput));
+    manifest = rawInput;
   } else {
     throw new BootstrapManifestError('Bootstrap manifest must be a JSONL string, Buffer, or plain object', {
       code: 'KB_BOOTSTRAP_SCHEMA_INVALID',
@@ -257,7 +308,7 @@ export function parseBootstrapManifest(rawInput) {
     });
   }
 
-  return manifest;
+  return JSON.parse(JSON.stringify(manifest));
 }
 
 export function canonicalBootstrapPayload(manifest) {
@@ -301,14 +352,32 @@ export function validateBootstrapManifestPaths(manifest, opts = {}) {
   for (const op of manifest.operations) {
     if (op.op === 'register_source') {
       if (op.transport === 'static-fs' || op.transport === 'git-local') {
-        checkedPaths.push(assertBootstrapPathAllowed(op.uri, opts));
+        checkedPaths.push(
+          assertBootstrapPathAllowed(op.uri, {
+            ...opts,
+            allowPackDirs: true,
+            allowHarnessPaths: false,
+          })
+        );
       }
     } else if (op.op === 'enable_pack') {
       if (op.targetDir !== undefined) {
-        checkedPaths.push(assertBootstrapPathAllowed(op.targetDir, opts));
+        checkedPaths.push(
+          assertBootstrapPathAllowed(op.targetDir, {
+            ...opts,
+            allowPackDirs: false,
+            allowHarnessPaths: false,
+          })
+        );
       }
     } else if (op.op === 'write_harness_mcp_config') {
-      checkedPaths.push(assertBootstrapPathAllowed(op.configPath, opts));
+      checkedPaths.push(
+        assertBootstrapPathAllowed(op.configPath, {
+          ...opts,
+          allowPackDirs: false,
+          allowHarnessPaths: true,
+        })
+      );
     }
   }
   return checkedPaths;

@@ -57,7 +57,11 @@ function appendAuditRows(kbHome, rows) {
 
 function registerSource(op, opts) {
   if (op.transport === 'static-fs' || op.transport === 'git-local') {
-    assertBootstrapPathAllowed(op.uri, opts);
+    assertBootstrapPathAllowed(op.uri, {
+      ...opts,
+      allowPackDirs: true,
+      allowHarnessPaths: false,
+    });
   }
   const record = {
     id: op.id,
@@ -98,8 +102,16 @@ function enablePack(op, opts) {
   let materialized = null;
   if (op.materializeInstructions === true || op.targetDir !== undefined) {
     const targetDir = op.targetDir !== undefined
-      ? assertBootstrapPathAllowed(op.targetDir, opts)
-      : assertBootstrapPathAllowed(opts.workspaceDir ?? opts.kbHome, opts);
+      ? assertBootstrapPathAllowed(op.targetDir, {
+          ...opts,
+          allowPackDirs: false,
+          allowHarnessPaths: false,
+        })
+      : assertBootstrapPathAllowed(opts.kbHome, {
+          ...opts,
+          allowPackDirs: false,
+          allowHarnessPaths: false,
+        });
     const packDir =
       opts.docsPackDir ??
       (match && match.transport === 'static-fs' ? match.uri : undefined);
@@ -124,7 +136,11 @@ function enablePack(op, opts) {
 }
 
 async function applyHarnessMcpConfig(op, opts) {
-  const safePath = assertBootstrapPathAllowed(op.configPath, opts);
+  const safePath = assertBootstrapPathAllowed(op.configPath, {
+    ...opts,
+    allowPackDirs: false,
+    allowHarnessPaths: true,
+  });
   const instance = op.instance ?? opts.instance ?? 'default';
   const spec = {
     ...(op.serverName !== undefined ? { name: op.serverName } : {}),

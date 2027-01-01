@@ -248,4 +248,149 @@ describe('PA-053: apply-manifest mandatory pre-apply Ed25519 gate and zero write
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('rejects write_harness_mcp_config and enable_pack targeting workspaceDir/docsPackDir, intermediate symlinks, and undefined unknown keys with zero writes', async () => {
+    const root = makeTempDir('kb-apply-p1-reg-');
+    const kbHome = path.join(root, 'kbhome');
+    const workspaceDir = path.join(root, 'ws');
+    const docsPackDir = path.join(root, 'docs-pack');
+    fs.mkdirSync(kbHome, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(workspaceDir, { recursive: true, mode: 0o755 });
+    fs.mkdirSync(docsPackDir, { recursive: true, mode: 0o755 });
+    fs.writeFileSync(path.join(workspaceDir, 'package.json'), '{"name":"keep"}\n', 'utf8');
+    fs.writeFileSync(path.join(docsPackDir, 'pack.jsonl'), '{"packId":"kb-docs"}\n', 'utf8');
+
+    // Intermediate symlink inside kbHome pointing to another real dir inside kbHome
+    if (process.platform !== 'win32') {
+      const realSub = path.join(kbHome, 'real-sub');
+      fs.mkdirSync(realSub, { recursive: true, mode: 0o700 });
+      fs.symlinkSync(realSub, path.join(kbHome, 'link-sub'));
+    }
+
+    const before = snapshotTree(root);
+    const commonOpts = {
+      home: kbHome,
+      workspaceDir,
+      docsPackDir,
+      allowedPackDirs: [docsPackDir],
+    };
+
+    try {
+      // 1. write_harness_mcp_config targeting <workspaceDir>/package.json must fail
+      await assert.rejects(
+        () =>
+          applyBootstrapManifest(
+            {
+              schemaVersion: 1,
+              title: 'Overwrite Workspace Package Json',
+              trust: 'team',
+              operations: [
+                {
+                  op: 'write_harness_mcp_config',
+                  format: 'json-mcpServers',
+                  configPath: path.join(workspaceDir, 'package.json'),
+                },
+              ],
+            },
+            commonOpts
+          ),
+        (err) => err instanceof BootstrapManifestError && err.code === 'KB_BOOTSTRAP_PATH_NOT_ALLOWED'
+      );
+      assert.deepStrictEqual(snapshotTree(root), before);
+
+      // 2. write_harness_mcp_config targeting <docsPackDir>/pack.jsonl must fail even when docsPackDir is in allowedPackDirs
+      await assert.rejects(
+        () =>
+          applyBootstrapManifest(
+            {
+              schemaVersion: 1,
+              title: 'Overwrite Docs Pack Manifest',
+              trust: 'team',
+              operations: [
+                {
+                  op: 'write_harness_mcp_config',
+                  format: 'json-mcpServers',
+                  configPath: path.join(docsPackDir, 'pack.jsonl'),
+                },
+              ],
+            },
+            commonOpts
+          ),
+        (err) => err instanceof BootstrapManifestError && err.code === 'KB_BOOTSTRAP_PATH_NOT_ALLOWED'
+      );
+      assert.deepStrictEqual(snapshotTree(root), before);
+
+      // 3. enable_pack.targetDir targeting docsPackDir or workspaceDir must fail
+      for (const forbiddenDir of [docsPackDir, workspaceDir]) {
+        await assert.rejects(
+          () =>
+            applyBootstrapManifest(
+              {
+                schemaVersion: 1,
+                title: 'Enable Pack Outside KbHome',
+                trust: 'team',
+                operations: [
+                  {
+                    op: 'enable_pack',
+                    packId: 'kb-docs',
+                    targetDir: forbiddenDir,
+                  },
+                ],
+              },
+              commonOpts
+            ),
+          (err) => err instanceof BootstrapManifestError && err.code === 'KB_BOOTSTRAP_PATH_NOT_ALLOWED'
+        );
+        assert.deepStrictEqual(snapshotTree(root), before);
+      }
+
+      // 4. Intermediate symlink directory inside <kbHome> must fail
+      if (process.platform !== 'win32') {
+        await assert.rejects(
+          () =>
+            applyBootstrapManifest(
+              {
+                schemaVersion: 1,
+                title: 'Intermediate Symlink Inside KbHome',
+                trust: 'team',
+                operations: [
+                  {
+                    op: 'write_harness_mcp_config',
+                    format: 'vscode',
+                    configPath: path.join(kbHome, 'link-sub', 'mcp.json'),
+                  },
+                ],
+              },
+              commonOpts
+            ),
+          (err) => err instanceof BootstrapManifestError && err.code === 'KB_BOOTSTRAP_PATH_NOT_ALLOWED'
+        );
+        assert.deepStrictEqual(snapshotTree(root), before);
+      }
+
+      // 5. Object carrying unknown key with value undefined must fail schema validation
+      await assert.rejects(
+        () =>
+          applyBootstrapManifest(
+            {
+              schemaVersion: 1,
+              title: 'Undefined Extra Key',
+              trust: 'team',
+              rogueKey: undefined,
+              operations: [
+                {
+                  op: 'enable_pack',
+                  packId: 'kb-docs',
+                },
+              ],
+            },
+            commonOpts
+          ),
+        (err) => err instanceof BootstrapManifestError && err.code === 'KB_BOOTSTRAP_SCHEMA_INVALID'
+      );
+      assert.deepStrictEqual(snapshotTree(root), before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

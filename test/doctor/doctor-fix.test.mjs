@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -45,7 +45,11 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
       assert.ok(first.fixed.some((f) => f.action === 'create_kb_home_dirs'));
       assert.ok(first.audit.length > 0);
 
-      // Loose sources.jsonl (0644) -> tightened to 0600; tighter endpoints.jsonl (0400) -> untouched
+      // Loose kbHome (0755) -> tightened to 0700
+      fs.chmodSync(kbHome, 0o755);
+
+      // Loose sources.jsonl (0644) -> tightened to 0600; read-only 0444 -> 0400 (never adds 0200);
+      // already-tight 0400 -> untouched
       writeSources(
         [
           {
@@ -67,14 +71,28 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
       fs.writeFileSync(endpointsPath, '', { mode: 0o400 });
       fs.chmodSync(endpointsPath, 0o400);
 
-      // Dead Unix socket + stale lock with dead PID + symlink lock (must NOT be unlinked)
+      const roTokenPath = path.join(kbHome, 'daemon.token');
+      fs.writeFileSync(roTokenPath, 'deadbeef\n', { mode: 0o444 });
+      fs.chmodSync(roTokenPath, 0o444);
+
+      // Real stale Unix socket inode left on disk by SIGKILLing a listener child
       const dPaths = daemonPaths({ home: kbHome, tmpRoot });
       fs.mkdirSync(dPaths.dir, { recursive: true, mode: 0o700 });
-      const srv = net.createServer();
-      await new Promise((resolve) => srv.listen(dPaths.socketPath, resolve));
-      // Force close without unlinking by creating a dead socket file? srv.close unlinks;
-      // so test dead PID + stale lock file and symlinked socket rejection.
-      await new Promise((resolve) => srv.close(resolve));
+      const child = spawn(
+        process.execPath,
+        [
+          '-e',
+          `const net = require('node:net'); const s = net.createServer(); s.listen(${JSON.stringify(dPaths.socketPath)}, () => { console.log('READY'); });`,
+        ],
+        { stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.stdout.once('data', resolve);
+      });
+      child.kill('SIGKILL');
+      await new Promise((resolve) => child.once('exit', resolve));
+      assert.equal(fs.lstatSync(dPaths.socketPath).isSocket(), true, 'stale socket inode must exist before fix');
 
       const staleLock = path.join(kbHome, 'stale.lock');
       fs.writeFileSync(staleLock, '999999\n', 'utf8');
@@ -90,8 +108,12 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
         staleLockPaths: [staleLock, symlinkLock],
       });
 
+      assert.equal(fs.lstatSync(kbHome).mode & 0o777, 0o700, 'loose kbHome must be tightened to 0700');
       assert.equal(fs.lstatSync(sourcesPath).mode & 0o777, 0o600);
       assert.equal(fs.lstatSync(endpointsPath).mode & 0o777, 0o400, 'tighter mode must never be loosened');
+      assert.equal(fs.lstatSync(roTokenPath).mode & 0o777, 0o400, '0444 must tighten to 0400, never adding owner write');
+      assert.equal(fs.existsSync(dPaths.socketPath), false, 'dead Unix socket inode must be removed');
+      assert.ok(second.fixed.some((f) => f.kind === 'dead_socket'));
       assert.equal(fs.existsSync(staleLock), false, 'stale lock with dead PID should be removed');
       assert.equal(fs.lstatSync(symlinkLock).isSymbolicLink(), true, 'symlink lock must never be unlinked');
       assert.equal(fs.readFileSync(symlinkTarget, 'utf8'), 'intact\n');
@@ -100,6 +122,14 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
       // Verify trust tier on sources.jsonl was untouched
       const afterSources = readSources({ home: kbHome });
       assert.equal(afterSources[0].trust, 'team');
+
+      // Unparseable outer .doctor-fix.lock must NOT be unlinked blindly
+      const outerLock = path.join(kbHome, '.doctor-fix.lock');
+      fs.writeFileSync(outerLock, 'not-a-pid\n', { mode: 0o600 });
+      const blockedLockRun = await runFixes({ home: kbHome, tmpRoot });
+      assert.equal(blockedLockRun.ok, false);
+      assert.equal(fs.existsSync(outerLock), true, 'unparseable outer lock must not be unlinked');
+      fs.unlinkSync(outerLock);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(tmpRoot, { recursive: true, force: true });

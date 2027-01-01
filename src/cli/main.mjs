@@ -1125,6 +1125,8 @@ function ensureKbHomeDir(kbHome) {
   }
 }
 
+const MAX_POINTER_MANIFEST_BYTES = 1024 * 1024;
+
 async function fetchPointerManifest(pointer) {
   if (/^https?:\/\//i.test(pointer)) {
     const manifestUrl = pointer.endsWith('/bootstrap.jsonl')
@@ -1140,8 +1142,49 @@ async function fetchPointerManifest(pointer) {
       err.code = 'KB_BOOTSTRAP_FETCH_FAILED';
       throw err;
     }
+    const contentLength = Number(res.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > MAX_POINTER_MANIFEST_BYTES) {
+      const err = new Error(
+        `Pointer manifest exceeds ${MAX_POINTER_MANIFEST_BYTES} byte ceiling (${contentLength} bytes)`
+      );
+      err.code = 'KB_BOOTSTRAP_MANIFEST_TOO_LARGE';
+      throw err;
+    }
+    const chunks = [];
+    let total = 0;
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > MAX_POINTER_MANIFEST_BYTES) {
+            await reader.cancel();
+            const err = new Error(
+              `Pointer manifest exceeds ${MAX_POINTER_MANIFEST_BYTES} byte ceiling`
+            );
+            err.code = 'KB_BOOTSTRAP_MANIFEST_TOO_LARGE';
+            throw err;
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength > MAX_POINTER_MANIFEST_BYTES) {
+        const err = new Error(
+          `Pointer manifest exceeds ${MAX_POINTER_MANIFEST_BYTES} byte ceiling`
+        );
+        err.code = 'KB_BOOTSTRAP_MANIFEST_TOO_LARGE';
+        throw err;
+      }
+      chunks.push(buf);
+    }
     return {
-      raw: Buffer.from(await res.arrayBuffer()),
+      raw: Buffer.concat(chunks),
       packDir: null,
       pointerType: 'http',
     };
@@ -1174,7 +1217,6 @@ async function cmdBootstrap(ctx, argv) {
     const allowedPackDirs = [
       ...(fetched.packDir ? [fetched.packDir] : []),
       docsPackDir,
-      workspaceDir,
     ];
     const applied = await applyBootstrapManifest(fetched.raw, {
       home: ctx.kbHome,
@@ -1315,7 +1357,8 @@ async function cmdDoctor(ctx, argv) {
   } else {
     ctx.stdout.write(formatDoctorReport(report, { json: ctx.json }));
   }
-  return report.ok ? 0 : ERROR_EXIT;
+  const allOk = report.ok && (fixResult === null || fixResult.ok === true);
+  return allOk ? 0 : ERROR_EXIT;
 }
 
 async function localHeadsSnapshot(ctx) {
