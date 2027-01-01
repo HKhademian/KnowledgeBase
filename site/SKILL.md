@@ -10,7 +10,7 @@ These instructions explain how coding agents should set up and query **Knowledge
 ## Prerequisites and Rules
 
 1. **Node.js**: Requires Node.js `>= 20`. There are no npm runtime dependencies.
-2. **Platforms**: Works on macOS, Linux, Windows, and WSL2.
+2. **Platforms**: Works on macOS, Linux, Windows, and WSL.
 3. **Line endings and links**: Keep Markdown, JSON, and JSONL pack files LF-only (`\n`). Do not create symlinks on Windows.
 4. **License**: KnowledgeBase is proprietary, All Rights Reserved software. Confirm that you are covered by a written agreement under `LICENSE` and `TERMS_OF_USE.md` before installing or running it.
 5. **Secrets**: Never paste secrets, tokens, or credentials into chat. Use OS keychain unlock (`kb daemon unlock <authRef> --stdin`) or local environment variables outside chat transcripts.
@@ -36,6 +36,9 @@ Verify that Node.js runs the CLI:
 node bin/kb.mjs --version
 node bin/kb.mjs --help
 ```
+
+- **Global `kb` command (macOS, Linux, and WSL)**: Offer or run `npm link` when npm's global prefix is writable, then verify with `kb --version`.
+- **Windows or permission fallback**: Do not force symlinks. Keep running `node ~/.local/share/knowledgebase/bin/kb.mjs` directly, and pass that full command in `kb bootstrap mcp` or your host MCP config.
 
 To keep state outside `~/.kb`, pass `--home <dir>` or set the `KB_HOME` environment variable.
 

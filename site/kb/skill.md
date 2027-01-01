@@ -6,7 +6,7 @@ This document matches the setup guide served at https://hkhademian.github.io/kno
 ## Prerequisites
 
 - Node.js `>= 20`, with no runtime npm dependencies.
-- Supported on macOS, Linux, Windows, and WSL2.
+- Supported on macOS, Linux, Windows, and WSL.
 - Keep Markdown, JSON, and JSONL pack files LF-only (`\n`) and do not create symlinks on Windows.
 - KnowledgeBase is proprietary, All Rights Reserved software. Make sure a written agreement covers your use under `LICENSE` and `TERMS_OF_USE.md`.
 - Never paste secrets, tokens, or credentials into chat. Use OS keychain unlock (`kb daemon unlock <authRef> --stdin`) or local environment variables instead.
@@ -18,6 +18,9 @@ This document matches the setup guide served at https://hkhademian.github.io/kno
 ```sh
 node bin/kb.mjs --version
 ```
+
+- On macOS, Linux, and WSL, offer or run `npm link` when npm's global prefix is writable to add a global `kb` command, then verify with `kb --version`.
+- On Windows, or if `npm link` hits permission errors, do not force symlinks; keep using `node ~/.local/share/knowledgebase/bin/kb.mjs` and pass that full command in `kb bootstrap mcp` or your host MCP config.
 
 2. Add the `kb-docs` public documentation pack using the two-step dry-run confirmation (`--dry-run`, then `--dry-run-token <token>`):
 
