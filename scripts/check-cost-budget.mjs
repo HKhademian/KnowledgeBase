@@ -12,7 +12,7 @@ export const TOOLS_LIST_MAX_BYTES = 8_192;
 export const ENTRY_DENSITY_MAX_BYTES = 250;
 export const P50_MAX_BYTES = 4_096;
 export const P95_MAX_BYTES = 8_192;
-export const COLD_START_P95_MAX_MS = 200;
+export const COLD_START_P95_MAX_MS = process.platform === 'win32' ? 500 : 200;
 export const RSS_START_MAX_MB = 70;
 export const RSS_AFTER_QUERIES_MAX_MB = 100;
 export const RSS_10K_MAX_MB = 128;

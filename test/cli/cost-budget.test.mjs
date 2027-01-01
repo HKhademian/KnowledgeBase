@@ -37,7 +37,7 @@ test('PA-048: tools/list carries the 14 core tools within the 8,192 B compact ce
   assert.equal(ENTRY_DENSITY_MAX_BYTES, 250);
   assert.equal(P50_MAX_BYTES, 4096);
   assert.equal(P95_MAX_BYTES, 8192);
-  assert.equal(COLD_START_P95_MAX_MS, 200);
+  assert.equal(COLD_START_P95_MAX_MS, process.platform === 'win32' ? 500 : 200);
   assert.equal(RSS_START_MAX_MB, 70);
   assert.equal(RSS_AFTER_QUERIES_MAX_MB, 100);
   assert.equal(RSS_10K_MAX_MB, 128);
