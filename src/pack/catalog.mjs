@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { assertValidSchema, validateSchema } from '../core/schemas.mjs';
+import { assertSafeRelativePosixPath } from '../drivers/normalize.mjs';
 import { removeMirrorSafely } from '../security/mirror-guard.mjs';
 import { withOuterLock } from '../security/mutation-wall.mjs';
 import { canonicalizeRepoUri } from './discovery.mjs';
@@ -745,15 +746,35 @@ export async function updateCatalogSourceSafely(catalogDir, updateSpec, opts = {
       }
 
       if (isPlainObject(updateSpec.expectedHashes)) {
+        const realPackDir = fsImpl.realpathSync(validated.packDir);
+        const packPrefix = realPackDir.endsWith(path.sep) ? realPackDir : `${realPackDir}${path.sep}`;
         for (const [relPath, expectedHex] of Object.entries(updateSpec.expectedHashes)) {
-          const target = path.join(validated.packDir, ...relPath.split('/'));
+          assertSafeRelativePosixPath(relPath, 'expectedHashes path');
+          const segments = relPath.split('/');
+          let cursor = realPackDir;
+          for (const seg of segments) {
+            cursor = path.join(cursor, seg);
+            const segStat = fsImpl.lstatSync(cursor);
+            if (segStat.isSymbolicLink()) {
+              throw new CatalogError(`Staged file '${relPath}' must not traverse a symbolic link`, {
+                code: 'KB_SYMLINK_REJECTED',
+              });
+            }
+          }
+          const target = path.join(realPackDir, ...segments);
           const stat = fsImpl.lstatSync(target);
           if (stat.isSymbolicLink() || !stat.isFile()) {
             throw new CatalogError(`Staged file '${relPath}' must be a regular non-symlink file`, {
               code: 'KB_SYMLINK_REJECTED',
             });
           }
-          const actual = computeEntrySha256(fsImpl.readFileSync(target));
+          const realTarget = fsImpl.realpathSync(target);
+          if (!realTarget.startsWith(packPrefix)) {
+            throw new CatalogError(`Staged file '${relPath}' escapes staged pack directory`, {
+              code: 'KB_PATH_CONTAINMENT_VIOLATION',
+            });
+          }
+          const actual = computeEntrySha256(fsImpl.readFileSync(realTarget));
           if (actual !== String(expectedHex).toLowerCase()) {
             throw new CatalogError(`Staged file '${relPath}' sha256 mismatch`, {
               code: 'KB_CATALOG_HASH_MISMATCH',

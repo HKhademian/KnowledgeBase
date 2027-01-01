@@ -389,6 +389,55 @@ describe('PA-053: apply-manifest mandatory pre-apply Ed25519 gate and zero write
         (err) => err instanceof BootstrapManifestError && err.code === 'KB_BOOTSTRAP_SCHEMA_INVALID'
       );
       assert.deepStrictEqual(snapshotTree(root), before);
+
+      // 6. Unsafe label or serverName characters fail schema validation with zero writes
+      await assert.rejects(
+        () =>
+          applyBootstrapManifest(
+            {
+              schemaVersion: 1,
+              title: 'Unsafe Source Label',
+              trust: 'team',
+              operations: [
+                {
+                  op: 'register_source',
+                  id: 'team-pack',
+                  backend: 'static',
+                  transport: 'static-http',
+                  uri: 'https://kb.example.invalid/team',
+                  trust: 'team',
+                  mode: 'ro',
+                  label: 'bad\n[injected]',
+                },
+              ],
+            },
+            commonOpts
+          ),
+        (err) => err instanceof BootstrapManifestError && err.code === 'KB_BOOTSTRAP_SCHEMA_INVALID'
+      );
+      assert.deepStrictEqual(snapshotTree(root), before);
+
+      await assert.rejects(
+        () =>
+          applyBootstrapManifest(
+            {
+              schemaVersion: 1,
+              title: 'Unsafe Server Name',
+              trust: 'team',
+              operations: [
+                {
+                  op: 'write_harness_mcp_config',
+                  format: 'vscode',
+                  configPath: path.join(workspaceDir, '.vscode', 'mcp.json'),
+                  serverName: 'bad server/name',
+                },
+              ],
+            },
+            commonOpts
+          ),
+        (err) => err instanceof BootstrapManifestError && err.code === 'KB_BOOTSTRAP_SCHEMA_INVALID'
+      );
+      assert.deepStrictEqual(snapshotTree(root), before);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

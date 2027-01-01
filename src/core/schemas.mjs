@@ -486,7 +486,12 @@ const BOOTSTRAP_REGISTER_SOURCE_OP_SCHEMA = Object.freeze({
       items: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
     }),
     packId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
-    label: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    label: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$',
+    }),
     originAllowlist: Object.freeze({
       type: 'array',
       items: Object.freeze({ type: 'string', minLength: 1, maxLength: 2048 }),
@@ -519,7 +524,12 @@ const BOOTSTRAP_WRITE_MCP_OP_SCHEMA = Object.freeze({
       enum: Object.freeze(['vscode', 'json-mcpServers', 'toml']),
     }),
     configPath: Object.freeze({ type: 'string', minLength: 1, maxLength: 4096 }),
-    serverName: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    serverName: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$',
+    }),
     instance: Object.freeze({
       type: 'string',
       minLength: 1,

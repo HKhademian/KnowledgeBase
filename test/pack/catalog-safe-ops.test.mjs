@@ -213,10 +213,55 @@ describe('PA-052: Safe catalog operations', () => {
       assert.equal(swap2.previousActiveSha, swap1.activeSha);
       assert.notEqual(swap2.activeSha, swap1.activeSha);
       assert.equal(readActiveHead(catalogDir).activeSha, swap2.activeSha);
+
+      // Traversal, absolute, backslash, drive-letter, and NUL keys in expectedHashes fail closed
+      for (const badRelPath of [
+        '../outside.txt',
+        '/etc/passwd',
+        'sub\\file.md',
+        'C:evil.md',
+        'a\0b.md',
+      ]) {
+        await assert.rejects(
+          () =>
+            updateCatalogSourceSafely(catalogDir, {
+              stagedDir: stagedV2,
+              expectedHashes: { [badRelPath]: 'a'.repeat(64) },
+            }),
+          { code: 'KB_PATH_CONTAINMENT_VIOLATION' }
+        );
+      }
+      assert.equal(readActiveHead(catalogDir).activeSha, swap2.activeSha);
     } finally {
       fs.rmSync(catalogDir, { recursive: true, force: true });
       fs.rmSync(stagedV1, { recursive: true, force: true });
       fs.rmSync(stagedV2, { recursive: true, force: true });
+    }
+  });
+
+  it('withOuterLock closes and unlinks the lock file if writing or fsyncing the payload fails', async () => {
+    const tmpDir = makeTempDir('kb-lock-cleanup-');
+    const lockPath = path.join(tmpDir, '.outer.lock');
+    try {
+      const failingFs = {
+        ...fs,
+        writeFileSync() {
+          throw new Error('simulated ENOSPC during lock write');
+        },
+      };
+
+      await assert.rejects(
+        () => withOuterLock(lockPath, async () => 'never', { fs: failingFs }),
+        /simulated ENOSPC/
+      );
+      assert.equal(fs.existsSync(lockPath), false, 'failed lock write must not leave a stale lock file');
+
+      // Subsequent acquisition on the same path succeeds cleanly
+      const result = await withOuterLock(lockPath, async () => 'recovered');
+      assert.equal(result, 'recovered');
+      assert.equal(fs.existsSync(lockPath), false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

@@ -1241,8 +1241,10 @@ async function cmdBootstrap(ctx, argv) {
       instance: ctx.instance,
       fix: true,
     });
+    const fixesOk = doctorReport.fixes ? doctorReport.fixes.ok === true : true;
+    const doctorOk = doctorReport.ok && fixesOk;
     const compactPayload = {
-      ok: applied.ok && doctorReport.ok,
+      ok: applied.ok && doctorOk,
       pointer: args.pointer,
       signed: applied.signed,
       claimedTrust: applied.claimedTrust,
@@ -1256,7 +1258,7 @@ async function cmdBootstrap(ctx, argv) {
       emitJsonWithEnvelope(ctx, compactPayload, { truncated: false, truncatedBy: null });
     } else if (!ctx.quiet) {
       ctx.print(`Bootstrapped from pointer ${args.pointer} (ops=${applied.appliedOps.length}, signed=${applied.signed})`);
-      ctx.print(`Doctor: ${doctorReport.ok ? 'OK' : 'FAILED'} (${doctorReport.summary.pass}/${doctorReport.summary.total})`);
+      ctx.print(`Doctor: ${doctorOk ? 'OK' : 'FAILED'} (${doctorReport.summary.pass}/${doctorReport.summary.total})`);
     }
     return compactPayload.ok ? 0 : ERROR_EXIT;
   }

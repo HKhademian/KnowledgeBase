@@ -9,6 +9,7 @@ import { decodeCursor } from '../../src/pack/cursor.mjs';
 import { buildPackIndexes } from '../../src/pack/indexer.mjs';
 import {
   REDACTED_MARKER,
+  extractLinks,
   getBacklinks,
   pageLinkRows,
   redactTargets,
@@ -418,5 +419,31 @@ describe('PA-058: --public-only redaction, cross-instance safety, and check-link
       fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(packDir, { recursive: true, force: true });
     }
+  });
+
+  it('skips inline single-backtick and multi-backtick code spans while extracting real kb:// links on the same line', () => {
+    const header = {
+      id: 'demo/doc',
+      title: 'Inline Code Span Test',
+      category: 'guide',
+      tags: ['links'],
+      phrases: ['inline code spans'],
+      updatedAt: '2026-12-31T10:00:00Z',
+    };
+    const md = [
+      `<!-- kb: ${JSON.stringify(header)} -->`,
+      '# Doc',
+      '',
+      'Syntax examples `kb://`, `kb://entry/pack/a/../b`, `` `kb://schemas/rom` ``, and `[ignored](kb://entry/demo/ignored)`.',
+      'Real bare link kb://entry/demo/real-one and [real md](kb://entry/demo/real-two) next to `kb://entry/demo/in-code`.',
+      '',
+    ].join('\n');
+
+    const res = extractLinks(md);
+    assert.deepEqual(res.errors, []);
+    assert.deepEqual(
+      res.links.map((r) => r.to),
+      ['kb://entry/demo/real-one', 'kb://entry/demo/real-two']
+    );
   });
 });

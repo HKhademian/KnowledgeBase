@@ -75,18 +75,67 @@ function parseHeaderLoose(text, packId) {
   }
 }
 
+function isEscapedAt(text, index) {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function findInlineCodeSpans(lineText) {
+  const spans = [];
+  let i = 0;
+  while (i < lineText.length) {
+    if (lineText[i] !== '`' || isEscapedAt(lineText, i)) {
+      i += 1;
+      continue;
+    }
+    const openStart = i;
+    while (i < lineText.length && lineText[i] === '`') {
+      i += 1;
+    }
+    const tickLen = i - openStart;
+    let j = i;
+    let foundClose = -1;
+    while (j < lineText.length) {
+      if (lineText[j] !== '`') {
+        j += 1;
+        continue;
+      }
+      const closeStart = j;
+      while (j < lineText.length && lineText[j] === '`') {
+        j += 1;
+      }
+      if (j - closeStart === tickLen) {
+        foundClose = j;
+        break;
+      }
+    }
+    if (foundClose !== -1) {
+      spans.push([openStart, foundClose]);
+      i = foundClose;
+    }
+  }
+  return spans;
+}
+
 function collectLineCandidates(lineText, lineNumber) {
   const candidates = [];
   const errors = [];
-  const coveredSpans = [];
+  const codeSpans = findInlineCodeSpans(lineText);
+  const coveredSpans = [...codeSpans];
 
   MD_LINK_RE.lastIndex = 0;
   let match;
   while ((match = MD_LINK_RE.exec(lineText)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (codeSpans.some(([s, e]) => end > s && start < e)) continue;
     const dest = match[1];
     const titlePart = match[2];
     if (!KB_SCHEME_PREFIX_RE.test(dest)) continue;
-    coveredSpans.push([match.index, match.index + match[0].length]);
+    coveredSpans.push([start, end]);
     if (titlePart !== undefined && titlePart.trim().length > 0) {
       errors.push({
         code: KB_URI_MALFORMED,
@@ -105,7 +154,7 @@ function collectLineCandidates(lineText, lineNumber) {
     const start = match.index;
     const end = start + match[0].length;
     if (coveredSpans.some(([s, e]) => start >= s && start < e)) continue;
-    // Also skip if bare token overlaps a covered link span.
+    // Also skip if bare token overlaps a covered link or inline code span.
     if (coveredSpans.some(([s, e]) => end > s && start < e)) continue;
     const cleaned = stripTrailingDelimiters(match[1]);
     if (cleaned.length === 0) continue;

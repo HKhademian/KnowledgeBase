@@ -440,13 +440,25 @@ export async function withOuterLock(lockPath, fn, opts = {}) {
 
     try {
       const fd = fsImpl.openSync(resolvedLock, 'wx', 0o600);
+      let writeSucceeded = false;
       try {
         fsImpl.writeFileSync(fd, lockPayload, 'utf8');
         if (typeof fsImpl.fsyncSync === 'function') {
           fsImpl.fsyncSync(fd);
         }
+        writeSucceeded = true;
       } finally {
-        fsImpl.closeSync(fd);
+        try {
+          fsImpl.closeSync(fd);
+        } finally {
+          if (!writeSucceeded) {
+            try {
+              fsImpl.unlinkSync(resolvedLock);
+            } catch {
+              // Best-effort cleanup of partially initialized lock file
+            }
+          }
+        }
       }
       acquired = true;
     } catch (err) {

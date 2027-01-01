@@ -316,6 +316,32 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
       assert.equal(fixJson.ok, true);
       assert.equal(fixJson.summary.pass, 12);
       assert.ok(fixJson._meta);
+
+      // If doctor fixes report an unfixable issue (fixes.ok === false), bootstrap --pointer must fail closed
+      const staleFixLock = path.join(sandbox.kbHome, '.doctor-fix.lock');
+      fs.writeFileSync(staleFixLock, '{"pid":999999}\n', { encoding: 'utf8', mode: 0o600 });
+      try {
+        const failedBoot = await runKb([
+          '--home',
+          sandbox.kbHome,
+          '--tmp-root',
+          sandbox.tmpRoot,
+          'bootstrap',
+          '--pointer',
+          pointerDir,
+          '--dir',
+          sandbox.workspace,
+          '--docs-pack',
+          DEFAULT_DOCS_PACK_FIXTURE,
+          '--json',
+        ]);
+        assert.notEqual(failedBoot.code, 0, 'bootstrap --pointer must exit non-zero when doctorReport.fixes.ok is false');
+        const failedBootJson = parseJson(failedBoot.stdout);
+        assert.equal(failedBootJson.ok, false);
+        assert.equal(failedBootJson.doctor.fail, 0);
+      } finally {
+        fs.rmSync(staleFixLock, { force: true });
+      }
     } finally {
       sandbox.cleanup();
     }
