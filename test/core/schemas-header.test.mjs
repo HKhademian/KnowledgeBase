@@ -156,6 +156,13 @@ const VALID_SAMPLES = {
     enabled: true,
     tags: ['local'],
   },
+  toolSurface: {
+    name: 'kb_search',
+    access: 'read',
+    requiresScope: ['sourceId'],
+    confirm: 'none',
+    workspaceBound: false,
+  },
   endpoint: {
     id: 'primary-mcp',
     url: 'https://api.example.invalid/mcp',
@@ -167,9 +174,9 @@ const VALID_SAMPLES = {
   },
 };
 
-test('TC-P1-01: all 12 canonical schemas enforce additionalProperties: false and strict types', () => {
+test('TC-P1-01: all 13 canonical schemas enforce additionalProperties: false and strict types', () => {
   const names = Object.keys(SCHEMAS);
-  assert.equal(names.length, 12);
+  assert.equal(names.length, 13);
   assert.deepEqual(TRUST_TIERS, { official: 4, team: 3, project: 2, personal: 1, local: 0 });
   assert.deepEqual(TRUST_NAMES, ['local', 'personal', 'project', 'team', 'official']);
   assert.deepEqual(BACKEND_FAMILIES, ['static', 'dynamic', 'git']);
