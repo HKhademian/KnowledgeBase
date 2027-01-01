@@ -269,9 +269,10 @@ test('binding directory matching uses canonical longest segment-boundary prefix 
     );
     const rows = readBindings({ home: sb.home });
     assert.equal(rows.length, 2);
-    assert.equal(rows[0].dir, fs.realpathSync(projA));
+    const normWin = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    assert.equal(rows[0].dir, normWin(fs.realpathSync(projA)));
     assert.equal(rows[0].instance, 'two');
-    assert.equal(rows[1].dir, projAB);
+    assert.equal(rows[1].dir, normWin(projAB));
 
     upsertBinding(
       { dir: projASub, instance: 'deep', updatedAt: '2026-12-31T02:00:00Z' },

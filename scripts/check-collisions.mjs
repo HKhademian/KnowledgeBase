@@ -15,6 +15,14 @@ function toPosixPath(p) {
   return p.split(path.sep).join('/').replace(/^\.\//, '');
 }
 
+function canonicalComparePath(p) {
+  const real =
+    typeof fs.realpathSync.native === 'function'
+      ? fs.realpathSync.native(p)
+      : fs.realpathSync(p);
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
 function isGitRepoRoot(targetDir) {
   try {
     const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
@@ -22,7 +30,7 @@ function isGitRepoRoot(targetDir) {
       cwd: targetDir,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    return fs.realpathSync(top) === fs.realpathSync(targetDir);
+    return canonicalComparePath(top) === canonicalComparePath(targetDir);
   } catch {
     return false;
   }

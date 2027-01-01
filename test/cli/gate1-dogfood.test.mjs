@@ -89,7 +89,9 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
 
     const homeStat = fs.lstatSync(sandbox.kbHome);
     assert.equal(homeStat.isSymbolicLink(), false);
-    assert.equal(homeStat.mode & 0o777, 0o700);
+    if (process.platform !== 'win32') {
+      assert.equal(homeStat.mode & 0o777, 0o700);
+    }
   });
 
   it('lists the dogfood pack portably via `catalog list --pack <dir> --json` without body leakage', async () => {
@@ -197,10 +199,14 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
     const start = await runKb(['--home', sandbox.kbHome, '--tmp-root', sandbox.tmpRoot, 'daemon', 'start', '--json']);
     assert.equal(start.code, 0, start.stderr);
     assert.equal(parseJson(start.stdout).started, true);
-    const socketDir = path.join(sandbox.tmpRoot, `kb-${process.getuid?.() ?? 0}`);
-    assert.equal(fs.lstatSync(socketDir).mode & 0o777, 0o700);
     const expectedPaths = daemonPaths({ home: sandbox.kbHome, tmpRoot: sandbox.tmpRoot });
-    assert.equal(fs.lstatSync(expectedPaths.socketPath).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      const socketDir = path.join(sandbox.tmpRoot, `kb-${process.getuid?.() ?? 0}`);
+      assert.equal(fs.lstatSync(socketDir).mode & 0o777, 0o700);
+      assert.equal(fs.lstatSync(expectedPaths.socketPath).mode & 0o777, 0o600);
+    } else {
+      assert.equal(expectedPaths.transport, 'named-pipe');
+    }
 
     const search = await runKb([
       '--home',

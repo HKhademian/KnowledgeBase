@@ -519,7 +519,7 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
     true
   );
 
-  // Mismatched pipe owner SID rejected
+  // Mismatched pipe owner SID rejected (including BUILTIN\Administrators for non-elevated callers)
   assert.throws(
     () =>
       verifyWindowsPipeAcl(winPaths.pipePath, {
@@ -532,6 +532,136 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
       }),
     (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_INVALID'
   );
+
+  // BUILTIN\Administrators (S-1-5-32-544) owner is REJECTED unless caller is strictly verified elevated admin
+  for (const unverified of [
+    { isElevatedAdmin: false },
+    {},
+    { isElevatedAdmin: 'true' },
+    { isElevatedAdmin: 1 },
+  ]) {
+    assert.throws(
+      () =>
+        verifyWindowsPipeAcl(winPaths.pipePath, {
+          currentSid: mySid,
+          aclChecker: () => ({
+            currentSid: mySid,
+            ownerSid: administratorsSid,
+            ...unverified,
+            entries: [
+              { sid: mySid, type: 'allow' },
+              { sid: administratorsSid, type: 'allow' },
+              { sid: systemSid, type: 'allow' },
+            ],
+          }),
+        }),
+      (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_INVALID',
+      `Expected S-1-5-32-544 owner to be rejected with ${JSON.stringify(unverified)}`
+    );
+  }
+
+  // Explicit false in rawResult cannot be overridden by opts.isElevatedAdmin
+  assert.throws(
+    () =>
+      verifyWindowsPipeAcl(winPaths.pipePath, {
+        currentSid: mySid,
+        isElevatedAdmin: true,
+        aclChecker: () => ({
+          currentSid: mySid,
+          ownerSid: administratorsSid,
+          isElevatedAdmin: false,
+          entries: [
+            { sid: mySid, type: 'allow' },
+            { sid: administratorsSid, type: 'allow' },
+          ],
+        }),
+      }),
+    (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_INVALID'
+  );
+
+  // Explicit allowAdministratorsSid: false rejects S-1-5-32-544 owner even when elevated admin
+  assert.throws(
+    () =>
+      verifyWindowsPipeAcl(winPaths.pipePath, {
+        currentSid: mySid,
+        allowAdministratorsSid: false,
+        aclChecker: () => ({
+          currentSid: mySid,
+          ownerSid: administratorsSid,
+          isElevatedAdmin: true,
+          entries: [{ sid: mySid, type: 'allow' }],
+        }),
+      }),
+    (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_INVALID'
+  );
+
+  // Elevated admin caller: S-1-5-32-544 owner is ACCEPTED (both with and without explicit user ACE)
+  for (const entries of [
+    [
+      { sid: administratorsSid, type: 'allow' },
+      { sid: systemSid, type: 'allow' },
+    ],
+    [
+      { sid: mySid, type: 'allow' },
+      { sid: administratorsSid, type: 'allow' },
+      { sid: systemSid, type: 'allow' },
+    ],
+  ]) {
+    const elevatedRes = verifyWindowsPipeAcl(winPaths.pipePath, {
+      currentSid: mySid,
+      aclChecker: () => ({
+        currentSid: mySid,
+        ownerSid: administratorsSid,
+        isElevatedAdmin: true,
+        entries,
+      }),
+    });
+    assert.equal(elevatedRes.ok, true);
+    assert.equal(elevatedRes.ownerSid, administratorsSid);
+  }
+
+  // Elevated admin with S-1-5-32-544 owner MUST still reject broad SIDs and foreign users
+  for (const badSid of ['S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', otherUserSid]) {
+    assert.throws(
+      () =>
+        verifyWindowsPipeAcl(winPaths.pipePath, {
+          currentSid: mySid,
+          aclChecker: () => ({
+            currentSid: mySid,
+            ownerSid: administratorsSid,
+            isElevatedAdmin: true,
+            entries: [
+              { sid: administratorsSid, type: 'allow' },
+              { sid: systemSid, type: 'allow' },
+              { sid: badSid, type: 'allow' },
+            ],
+          }),
+        }),
+      (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_INVALID',
+      `Expected elevated S-1-5-32-544 pipe to still reject SID ${badSid}`
+    );
+  }
+
+  // SYSTEM-only DACLs must fail closed for both non-elevated and elevated callers
+  for (const [ownerSid, isElevatedAdmin] of [
+    [mySid, false],
+    [administratorsSid, true],
+  ]) {
+    assert.throws(
+      () =>
+        verifyWindowsPipeAcl(winPaths.pipePath, {
+          currentSid: mySid,
+          aclChecker: () => ({
+            currentSid: mySid,
+            ownerSid,
+            isElevatedAdmin,
+            entries: [{ sid: systemSid, type: 'allow' }],
+          }),
+        }),
+      (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_INVALID',
+      `Expected SYSTEM-only DACL to be rejected (owner=${ownerSid}, elevated=${isElevatedAdmin})`
+    );
+  }
 
   // Verify Windows PowerShell helper command spec enforces shell: false and windowsHide: true
   assert.equal(WINDOWS_PIPE_ACL_EXEC_OPTIONS.shell, false);
@@ -551,6 +681,8 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
   assert.equal(script.includes('[System.IO.Directory]::GetAccessControl'), false);
   assert.equal(script.includes('Get-Acl'), false);
   assert.ok(script.includes('System.IO.Pipes.NamedPipeClientStream'));
+  assert.ok(script.includes('WindowsBuiltInRole]::Administrator'));
+  assert.ok(script.includes('isElevatedAdmin = $isElevatedAdmin'));
   assert.ok(script.includes('.GetAccessControl()'));
   assert.ok(script.includes('GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])'));
   assert.ok(script.includes('[System.IO.Directory]::GetFiles('));

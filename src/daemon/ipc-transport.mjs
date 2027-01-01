@@ -534,7 +534,9 @@ export function buildWindowsPipeAclCommand(pipePath, opts = {}) {
   const script = [
     '$ErrorActionPreference = "Stop"',
     '$pipePath = $env:KB_PIPE_PATH',
-    '$currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()',
+    '$currentSid = $identity.User.Value',
+    '$isElevatedAdmin = (New-Object System.Security.Principal.WindowsPrincipal($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)',
     '$sepIdx = $pipePath.LastIndexOf(\'\\\')',
     '$pipeDir = $pipePath.Substring(0, $sepIdx + 1)',
     '$pipeName = $pipePath.Substring($sepIdx + 1)',
@@ -553,7 +555,7 @@ export function buildWindowsPipeAclCommand(pipePath, opts = {}) {
     '    foreach ($r in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {',
     '      $rules += @{ sid = $r.IdentityReference.Value; type = $r.AccessControlType.ToString().ToLowerInvariant() }',
     '    }',
-    '    @{ currentSid = $currentSid; ownerSid = $ownerSid; entries = @($rules) } | ConvertTo-Json -Depth 5 -Compress',
+    '    @{ currentSid = $currentSid; isElevatedAdmin = $isElevatedAdmin; ownerSid = $ownerSid; entries = @($rules) } | ConvertTo-Json -Depth 5 -Compress',
     '  } finally {',
     '    $client.Dispose()',
     '  }',
@@ -615,6 +617,9 @@ function evaluateWindowsPipeAclResult(pipePath, rawResult, opts = {}) {
     );
   }
 
+  const allowSystemSid = resolveSidOpt(opts.allowSystemSid, 'allowSystemSid');
+  const allowAdministratorsSid = resolveSidOpt(opts.allowAdministratorsSid, 'allowAdministratorsSid');
+
   const expectedSid = opts.currentSid ?? rawResult.currentSid;
   if (typeof expectedSid !== 'string' || expectedSid.trim().length === 0) {
     throw new DaemonSecurityError('Missing current user SID during Windows Named Pipe ACL check', {
@@ -622,9 +627,21 @@ function evaluateWindowsPipeAclResult(pipePath, rawResult, opts = {}) {
     });
   }
 
-  if (rawResult.ownerSid !== undefined && rawResult.ownerSid !== expectedSid) {
+  // Only accept BUILTIN\Administrators (S-1-5-32-544) as pipe owner when the caller's process token
+  // is strictly verified to be elevated in the Administrators role (UAC-filtered / standard tokens fail closed).
+  const isElevatedAdmin =
+    rawResult.isElevatedAdmin === true ||
+    (rawResult.isElevatedAdmin === undefined && opts.isElevatedAdmin === true);
+  const ownerSid = rawResult.ownerSid;
+  const ownerAllowed =
+    ownerSid === undefined ||
+    ownerSid === expectedSid ||
+    (ownerSid === WINDOWS_BUILTIN_ADMINISTRATORS_SID &&
+      allowAdministratorsSid &&
+      isElevatedAdmin);
+  if (!ownerAllowed) {
     throw new DaemonSecurityError(
-      `Windows Named Pipe owner SID mismatch (expected ${expectedSid}, found ${String(rawResult.ownerSid)})`,
+      `Windows Named Pipe owner SID mismatch (expected ${expectedSid}, found ${String(ownerSid)})`,
       { code: 'KB_DAEMON_PIPE_ACL_INVALID' }
     );
   }
@@ -656,7 +673,7 @@ function evaluateWindowsPipeAclResult(pipePath, rawResult, opts = {}) {
   }
 
   if (allowedSids.length === 0) {
-    if (rawResult.ok === true && rawResult.ownerSid === expectedSid) {
+    if (rawResult.ok === true && ownerSid === expectedSid) {
       return { ok: true, pipePath, ownerSid: expectedSid };
     }
     throw new DaemonSecurityError('Windows Named Pipe ACL contains zero allow entries', {
@@ -666,8 +683,6 @@ function evaluateWindowsPipeAclResult(pipePath, rawResult, opts = {}) {
 
   // Default: the current user plus the local SYSTEM and BUILTIN\Administrators principals that the
   // default token DACL grants. Callers opt into strict user-only mode with an explicit `false`.
-  const allowSystemSid = resolveSidOpt(opts.allowSystemSid, 'allowSystemSid');
-  const allowAdministratorsSid = resolveSidOpt(opts.allowAdministratorsSid, 'allowAdministratorsSid');
   const permittedSet = new Set([expectedSid]);
   if (allowSystemSid) {
     permittedSet.add(WINDOWS_LOCAL_SYSTEM_SID);
@@ -685,7 +700,22 @@ function evaluateWindowsPipeAclResult(pipePath, rawResult, opts = {}) {
     }
   }
 
-  return { ok: true, pipePath, ownerSid: expectedSid };
+  // Require the DACL to grant access to the caller (or BUILTIN\Administrators when the caller is
+  // verified elevated admin and owns the pipe as S-1-5-32-544), rejecting SYSTEM-only DACLs.
+  const hasCallerAccess =
+    allowedSids.includes(expectedSid) ||
+    (isElevatedAdmin &&
+      allowAdministratorsSid &&
+      ownerSid === WINDOWS_BUILTIN_ADMINISTRATORS_SID &&
+      allowedSids.includes(WINDOWS_BUILTIN_ADMINISTRATORS_SID));
+  if (!hasCallerAccess) {
+    throw new DaemonSecurityError(
+      `Windows Named Pipe ACL does not grant access to current user SID '${expectedSid}'`,
+      { code: 'KB_DAEMON_PIPE_ACL_INVALID' }
+    );
+  }
+
+  return { ok: true, pipePath, ownerSid: ownerSid ?? expectedSid };
 }
 
 export function verifyWindowsPipeAcl(pipePath, opts = {}) {

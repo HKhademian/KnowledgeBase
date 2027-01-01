@@ -189,7 +189,9 @@ describe('PU-08 SEC-P1-05 / TC-P1-09: Ed25519 signed non-symlink updater', () =>
       const pointerStat = fs.lstatSync(pointerPath);
       assert.equal(pointerStat.isSymbolicLink(), false);
       assert.equal(pointerStat.isFile(), true);
-      assert.equal(pointerStat.mode & 0o777, 0o600);
+      if (process.platform !== 'win32') {
+        assert.equal(pointerStat.mode & 0o777, 0o600);
+      }
 
       const pointer = readReleasePointer({ home: kbHome, verifyReleaseDir: true });
       assert.equal(pointer.version, '1.1.0');

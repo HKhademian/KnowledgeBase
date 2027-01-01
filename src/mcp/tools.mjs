@@ -504,6 +504,11 @@ function isSafeGitRef(ref) {
   );
 }
 
+function quotePosixShellArg(filePath) {
+  const normalized = process.platform === 'win32' ? filePath.replace(/\\/g, '/') : filePath;
+  return `'${normalized.replace(/'/g, "'\\''")}'`;
+}
+
 function buildCommitEditor(tmpBase) {
   const scriptPath = path.join(tmpBase, 'write-msg.mjs');
   fs.writeFileSync(
@@ -517,20 +522,9 @@ function buildCommitEditor(tmpBase) {
     ].join('\n'),
     { encoding: 'utf8', mode: 0o700 }
   );
-  if (process.platform === 'win32') {
-    const wrapper = path.join(tmpBase, 'editor.cmd');
-    fs.writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, {
-      encoding: 'utf8',
-      mode: 0o700,
-    });
-    return wrapper;
-  }
-  const wrapper = path.join(tmpBase, 'editor.sh');
-  const node = process.execPath.replace(/'/g, "'\\''");
-  const script = scriptPath.replace(/'/g, "'\\''");
-  fs.writeFileSync(wrapper, `#!/bin/sh\nexec '${node}' '${script}' "$1"\n`, { encoding: 'utf8', mode: 0o700 });
-  fs.chmodSync(wrapper, 0o700);
-  return wrapper;
+  // Git invokes GIT_EDITOR via POSIX sh (MSYS sh.exe on Windows); invoking node directly with
+  // forward-slashed single-quoted args avoids .cmd batch syntax and backslash stripping on win32.
+  return `${quotePosixShellArg(process.execPath)} ${quotePosixShellArg(scriptPath)}`;
 }
 
 export async function seedSkeletonPack(bareDir, { packId, title }) {

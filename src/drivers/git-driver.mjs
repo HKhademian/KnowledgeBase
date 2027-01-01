@@ -261,6 +261,11 @@ function isEntryTombstoned(packId, packTrust, entryId, tombstones) {
   return false;
 }
 
+function quotePosixShellArg(filePath) {
+  const normalized = process.platform === 'win32' ? filePath.replace(/\\/g, '/') : filePath;
+  return `'${normalized.replace(/'/g, "'\\''")}'`;
+}
+
 function createCommitMessageEditorScript(message) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-git-msg-'));
   if (process.platform !== 'win32') {
@@ -277,27 +282,13 @@ function createCommitMessageEditorScript(message) {
   ].join('\n');
   fs.writeFileSync(jsPath, code, { encoding: 'utf8', mode: 0o700 });
 
-  let wrapperPath;
-  if (process.platform === 'win32') {
-    wrapperPath = path.join(tmpDir, 'editor.cmd');
-    fs.writeFileSync(wrapperPath, `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`, {
-      encoding: 'utf8',
-      mode: 0o700,
-    });
-  } else {
-    wrapperPath = path.join(tmpDir, 'editor.sh');
-    const escapedNode = process.execPath.replace(/'/g, "'\\''");
-    const escapedJs = jsPath.replace(/'/g, "'\\''");
-    fs.writeFileSync(wrapperPath, `#!/bin/sh\nexec '${escapedNode}' '${escapedJs}' "$1"\n`, {
-      encoding: 'utf8',
-      mode: 0o700,
-    });
-    fs.chmodSync(wrapperPath, 0o700);
-  }
+  // Git invokes GIT_EDITOR via POSIX sh (MSYS sh.exe on Windows); invoking node directly with
+  // forward-slashed single-quoted args avoids .cmd batch syntax and backslash stripping on win32.
+  const editorCmd = `${quotePosixShellArg(process.execPath)} ${quotePosixShellArg(jsPath)}`;
 
   return {
     env: {
-      GIT_EDITOR: wrapperPath,
+      GIT_EDITOR: editorCmd,
       KB_GIT_COMMIT_MSG: message,
       GIT_AUTHOR_NAME: 'KB Microkernel',
       GIT_AUTHOR_EMAIL: 'kb@local.invalid',

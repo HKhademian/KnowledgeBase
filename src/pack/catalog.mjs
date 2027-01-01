@@ -86,7 +86,17 @@ function writeFileFsyncRename(destPath, content, fsImpl) {
     fd = undefined;
 
     dirFd = fsImpl.openSync(dir, dirFlags);
-    fsImpl.fsyncSync(dirFd);
+    try {
+      fsImpl.fsyncSync(dirFd);
+    } catch (err) {
+      if (
+        process.platform !== 'win32' ||
+        !err ||
+        !['EPERM', 'EINVAL', 'EBADF'].includes(err.code)
+      ) {
+        throw err;
+      }
+    }
     fsImpl.closeSync(dirFd);
     dirFd = undefined;
 

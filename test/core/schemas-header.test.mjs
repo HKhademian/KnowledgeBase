@@ -646,7 +646,14 @@ test('constants.mjs: resolveKbHome, daemonPaths, release pointer, IPC methods, r
   assert.throws(() => resolveKbHome({ home: '/tmp/bad\0path' }));
 
   // daemonPaths POSIX (macOS/Linux): canonical <hash12>.sock + optional tmpRoot override
-  const canonicalHome = path.join(fs.realpathSync('/tmp'), 'kb-test-home');
+  const canonicalTmp = (() => {
+    try {
+      return fs.realpathSync('/tmp');
+    } catch {
+      return path.resolve('/tmp');
+    }
+  })();
+  const canonicalHome = path.join(canonicalTmp, 'kb-test-home');
   const expectedHash = crypto
     .createHash('sha256')
     .update(`${canonicalHome}\0default`, 'utf8')

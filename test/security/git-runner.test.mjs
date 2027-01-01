@@ -174,36 +174,42 @@ describe('SEC-P1-03: Hardened Git runner, origin-pinned GIT_ASKPASS, and realpat
 
     try {
       const env = { ...process.env, ...askpass.env };
-
-      // Matching origin returns username and password
-      const userOut = execFileSync(askpass.scriptPath, ["Username for 'https://git.example.com': "], {
-        env,
-        encoding: 'utf8',
-        shell: false,
-        windowsHide: true,
-      });
-      assert.equal(userOut.trim(), 'kb-bot');
-
-      const passOut = execFileSync(
-        askpass.scriptPath,
-        ["Password for 'https://kb-bot@git.example.com': "],
-        {
+      const runAskpass = (prompt, extraOpts = {}) => {
+        if (process.platform === 'win32') {
+          // Node 22+ rejects direct spawn of .cmd/.bat without shell (CVE-2024-27980).
+          // Invoke cmd.exe explicitly with shell: false and verbatim quoting instead.
+          const comspec = process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe';
+          const quotedScript = `"${askpass.scriptPath}"`;
+          const quotedPrompt = `"${prompt.replace(/"/g, '""')}"`;
+          return execFileSync(comspec, ['/d', '/s', '/c', `"${quotedScript} ${quotedPrompt}"`], {
+            env,
+            encoding: 'utf8',
+            shell: false,
+            windowsHide: true,
+            windowsVerbatimArguments: true,
+            ...extraOpts,
+          });
+        }
+        return execFileSync(askpass.scriptPath, [prompt], {
           env,
           encoding: 'utf8',
           shell: false,
           windowsHide: true,
-        }
-      );
+          ...extraOpts,
+        });
+      };
+
+      // Matching origin returns username and password
+      const userOut = runAskpass("Username for 'https://git.example.com': ");
+      assert.equal(userOut.trim(), 'kb-bot');
+
+      const passOut = runAskpass("Password for 'https://kb-bot@git.example.com': ");
       assert.equal(passOut.trim(), 'ephemeral-test-token-42');
 
       // Mismatched origin MUST fail closed and emit zero bytes
       let failed = false;
       try {
-        execFileSync(askpass.scriptPath, ["Password for 'https://evil.example.net': "], {
-          env,
-          encoding: 'utf8',
-          shell: false,
-          windowsHide: true,
+        runAskpass("Password for 'https://evil.example.net': ", {
           stdio: ['ignore', 'pipe', 'pipe'],
         });
       } catch (err) {

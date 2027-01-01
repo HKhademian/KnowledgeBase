@@ -161,7 +161,10 @@ describe('multi-instance CLI, instance bindings, daemon lifecycle, and doctor aw
     assert.equal(bind.code, 0, bind.stderr);
     const bindResult = parseJson(bind.stdout);
     assert.equal(bindResult.created, true);
-    assert.equal(bindResult.binding.dir, fs.realpathSync(ws));
+    assert.equal(
+      bindResult.binding.dir,
+      process.platform === 'win32' ? fs.realpathSync(ws).toLowerCase() : fs.realpathSync(ws)
+    );
     assert.equal(bindResult.binding.idleTimeout, '30m');
     if (process.platform !== 'win32') {
       assert.equal(fs.lstatSync(bindingsFilePath({ home })).mode & 0o777, 0o600);
@@ -265,7 +268,7 @@ describe('multi-instance CLI, instance bindings, daemon lifecycle, and doctor aw
       assert.equal(statusJson.running, true);
       assert.equal(statusJson.state, 'running');
       assert.equal(typeof statusJson.pid, 'number');
-      assert.equal(statusJson.transport, 'unix-socket');
+      assert.equal(statusJson.transport, process.platform === 'win32' ? 'named-pipe' : 'unix-socket');
       assert.equal(statusJson.idleTimeoutMs, 7_200_000);
       assert.equal(typeof statusJson.lastActivityAt, 'string');
       assert.equal(typeof statusJson.expiresAt, 'string');

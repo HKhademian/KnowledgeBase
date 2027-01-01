@@ -81,7 +81,9 @@ describe('PA-035: bin/kb.mjs launcher & kb CLI (TC-P1-07)', () => {
       parseJson(list.stdout).sources.map((s) => s.id).sort(),
       ['flag-src']
     );
-    assert.equal(fs.statSync(path.join(sandbox.kbHome, 'sources.jsonl')).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(path.join(sandbox.kbHome, 'sources.jsonl')).mode & 0o777, 0o600);
+    }
   });
 
   it('lists a local pack via `catalog list --pack <dir> --json` with metadata-only entries', async () => {

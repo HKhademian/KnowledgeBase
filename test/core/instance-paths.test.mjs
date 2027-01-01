@@ -152,7 +152,12 @@ test('canonical kbHome and deterministic hash12 separate home directories and no
     fs.symlinkSync(realHome, linkHome);
 
     const canonical = canonicalizeKbHome({ home: linkHome });
-    assert.equal(canonical, fs.realpathSync(realHome));
+    assert.equal(
+      canonical,
+      process.platform === 'win32'
+        ? fs.realpathSync(realHome).toLowerCase()
+        : fs.realpathSync(realHome)
+    );
 
     const homeA = path.join(root, 'home-a');
     const homeB = path.join(root, 'home-b');

@@ -185,6 +185,20 @@ export class FileTokenStore {
   }
 
   _readRecord(filePath) {
+    // Explicit lstatSync closes the Windows gap where fs.constants.O_NOFOLLOW is 0/undefined;
+    // O_NOFOLLOW remains enforced atomically on POSIX below.
+    let preStat;
+    try {
+      preStat = fs.lstatSync(filePath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return null;
+      throw err;
+    }
+    if (preStat.isSymbolicLink() || !preStat.isFile()) {
+      throw new TokenWallError('Mutation token record must be a regular non-symlink file', {
+        code: 'KB_TOKEN_STORE_SYMLINK',
+      });
+    }
     const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
     let fd;
     let raw;
