@@ -434,26 +434,34 @@ test('TC-P1-05: short-TTL idle auto-exit shuts down cleanly and wipes runtime fi
   await withDaemonSandbox(async ({ kbHome, tmpRoot }) => {
     const paths = daemonPaths({ home: kbHome, tmpRoot });
     let idleEventCount = 0;
+    let fakeNowMs = 1_800_000_000_000;
 
     const server = createDaemonServer({
       kbHome,
       tmpRoot,
-      idleTimeoutMs: 85,
+      idleTimeout: '10s',
+      now: () => fakeNowMs,
+      indexLoader: async () => {
+        fakeNowMs += 15_000;
+        return { entries: [] };
+      },
       onIdleExit() {
         idleEventCount += 1;
       },
     });
 
     await server.start();
+    assert.equal(fs.existsSync(paths.metadataFile), true, 'daemon.json must be written at start');
     const client = createDaemonClient({ kbHome, tmpRoot });
 
     await client.unlockSecret('vault/idle-wipe', 'transient-secret-for-idle-exit');
 
-    await new Promise((r) => setTimeout(r, 45));
+    fakeNowMs += 4_000;
     const pong = await client.ping();
     assert.equal(pong.pong, true);
     assert.equal(server.isRunning(), true);
 
+    await client.request('index.query', { key: 'idle-pack', query: {} });
     const exitOutcome = await server.waitForExit();
     assert.equal(exitOutcome.reason, 'idle');
     assert.equal(idleEventCount, 1);
@@ -462,6 +470,7 @@ test('TC-P1-05: short-TTL idle auto-exit shuts down cleanly and wipes runtime fi
     assert.equal(fs.existsSync(paths.socketPath), false);
     assert.equal(fs.existsSync(paths.tokenFile), false);
     assert.equal(fs.existsSync(paths.pidFile), false);
+    assert.equal(fs.existsSync(paths.metadataFile), false);
   });
 });
 

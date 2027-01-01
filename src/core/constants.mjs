@@ -17,6 +17,7 @@ export const LEGACY_SOCKET_FILENAME = 'd.sock';
 export const E_INVALID_INSTANCE = 'E_INVALID_INSTANCE';
 export const E_INVALID_IDLE_TIMEOUT = 'E_INVALID_IDLE_TIMEOUT';
 export const E_ALREADY_RUNNING = 'E_ALREADY_RUNNING';
+export const KB_WSLENV_TRANSLATION_REJECTED = 'KB_WSLENV_TRANSLATION_REJECTED';
 export const POLLER_OFFLINE_TIMEOUT_MS = 2500;
 export const LINE1_HEADER_MAX_BYTES = 4096;
 export const DISCOVERY_MAX_DEPTH = 3;
@@ -70,6 +71,14 @@ export class IdleTimeoutError extends Error {
     super(message);
     this.name = 'IdleTimeoutError';
     this.code = E_INVALID_IDLE_TIMEOUT;
+  }
+}
+
+export class WslEnvTranslationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'WslEnvTranslationError';
+    this.code = KB_WSLENV_TRANSLATION_REJECTED;
   }
 }
 
@@ -322,9 +331,36 @@ function isWindowsAbsolutePath(p) {
   return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
 }
 
+function findWslEnvTranslatedVar(env) {
+  if (!env || typeof env.WSLENV !== 'string' || env.WSLENV.trim().length === 0) {
+    return null;
+  }
+  for (const rawEntry of env.WSLENV.split(':')) {
+    const entry = rawEntry.trim();
+    if (entry.length === 0) continue;
+    const parts = entry.split('/');
+    const varName = parts[0].trim();
+    const flags = parts.slice(1).join('').toLowerCase();
+    if (varName === 'KB_HOME') {
+      return 'KB_HOME';
+    }
+    if (varName === 'HOME' && flags.includes('p')) {
+      return 'HOME';
+    }
+  }
+  return null;
+}
+
 export function resolveKbHome(opts = {}) {
   const platform = opts.platform ?? process.platform;
   const env = opts.env ?? process.env;
+
+  const wslVar = findWslEnvTranslatedVar(env);
+  if (wslVar !== null && env.KB_WSL_PATH_TRANSLATION !== '1') {
+    throw new WslEnvTranslationError(
+      `WSLENV translation for ${wslVar} is rejected; set KB_WSL_PATH_TRANSLATION=1 to opt in`
+    );
+  }
 
   let raw;
   if (opts.home !== undefined && opts.home !== null) {
@@ -338,8 +374,22 @@ export function resolveKbHome(opts = {}) {
       : path.join(baseHome, '.kb');
   }
 
+  if (wslVar !== null) {
+    const candidate =
+      platform === 'win32' || isWindowsAbsolutePath(raw)
+        ? path.win32.resolve(raw)
+        : path.resolve(raw);
+    try {
+      return fs.realpathSync.native(candidate);
+    } catch {
+      throw new WslEnvTranslationError(
+        `WSLENV translated path for ${wslVar} must already exist`
+      );
+    }
+  }
+
   if (platform === 'win32' || isWindowsAbsolutePath(raw)) {
-    return path.win32.normalize(raw);
+    return path.win32.resolve(raw);
   }
   return path.resolve(raw);
 }
@@ -370,9 +420,18 @@ export function resolveDaemonSocketDir(uid, tmpRoot) {
 export function detectLegacySocketPath(opts = {}) {
   const platform = opts.platform ?? process.platform;
   if (platform === 'win32') {
-    // Match the exact v1.0 win32 Named Pipe derivation: non-lowercased resolveKbHome(opts)
-    // and raw username hashed together as `${kbHome}:${rawUser}`.
-    const kbHome = resolveKbHome(opts);
+    // Match the exact v1.0 win32 Named Pipe derivation: non-lowercased v1.0 home
+    // (preserving a trailing separator when explicitly supplied) + raw username.
+    let kbHome = resolveKbHome(opts);
+    const rawCandidate =
+      opts.home !== undefined && opts.home !== null
+        ? String(opts.home).trim()
+        : opts.env?.KB_HOME
+          ? String(opts.env.KB_HOME).trim()
+          : '';
+    if (/[\\/]$/.test(rawCandidate) && !kbHome.endsWith('\\')) {
+      kbHome = `${kbHome}\\`;
+    }
     const rawUser = safeCurrentUsername(opts);
     const sanitizedUser = rawUser.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 32) || 'user';
     const hash12 = crypto

@@ -986,6 +986,27 @@ export function createGitDriver(source, opts = {}) {
     }
   }
 
+  const pinnedUpdatedAtByToken = new Map();
+
+  function resolvePinnedTimestamp(explicitValue, dryRunToken) {
+    if (typeof explicitValue === 'string' && explicitValue.length > 0) {
+      return explicitValue;
+    }
+    if (typeof dryRunToken === 'string' && pinnedUpdatedAtByToken.has(dryRunToken)) {
+      return pinnedUpdatedAtByToken.get(dryRunToken);
+    }
+    return new Date().toISOString();
+  }
+
+  function rememberPinnedTimestamp(token, timestamp) {
+    if (typeof token !== 'string' || typeof timestamp !== 'string') return;
+    if (pinnedUpdatedAtByToken.size >= 1000) {
+      const oldestKey = pinnedUpdatedAtByToken.keys().next().value;
+      if (oldestKey !== undefined) pinnedUpdatedAtByToken.delete(oldestKey);
+    }
+    pinnedUpdatedAtByToken.set(token, timestamp);
+  }
+
   async function saveEntry(entry, saveOpts = {}) {
     if (normalizedSource.mode !== 'rw') {
       throw new DriverError("Git source is configured as read-only ('ro'); saveEntry rejected", {
@@ -1014,13 +1035,14 @@ export function createGitDriver(source, opts = {}) {
     const bodyMd = typeof entry.bodyMd === 'string' ? entry.bodyMd : '';
     assertUtf8LfNoBom(bodyMd);
 
+    const pinnedUpdatedAt = resolvePinnedTimestamp(rawMeta.updatedAt, saveOpts.dryRunToken);
     const headerCandidate = {
       id: rawMeta.id,
       title: rawMeta.title,
       category: rawMeta.category,
       tags: rawMeta.tags,
       phrases: rawMeta.phrases,
-      updatedAt: rawMeta.updatedAt ?? new Date().toISOString(),
+      updatedAt: pinnedUpdatedAt,
       ...(rawMeta.status !== undefined ? { status: rawMeta.status } : {}),
       ...(rawMeta.version !== undefined ? { version: rawMeta.version } : {}),
       ...(rawMeta.aliases !== undefined ? { aliases: rawMeta.aliases } : {}),
@@ -1052,6 +1074,7 @@ export function createGitDriver(source, opts = {}) {
     const requiresDryRun = transport === 'git-remote' || saveOpts.dryRun === true || opts.requireDryRunOnLocal === true;
     if (saveOpts.dryRun === true) {
       const issued = mutationWall.issueDryRunToken('git.entry.save', canonicalArgs);
+      rememberPinnedTimestamp(issued.dryRunToken, pinnedUpdatedAt);
       return {
         dryRun: true,
         dryRunToken: issued.dryRunToken,
@@ -1062,6 +1085,7 @@ export function createGitDriver(source, opts = {}) {
           packId,
           entryId: rawMeta.id,
           path: relPath,
+          updatedAt: pinnedUpdatedAt,
           transport,
           ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
           ...(ifAbsent ? { ifAbsent: true } : {}),
@@ -1071,6 +1095,9 @@ export function createGitDriver(source, opts = {}) {
 
     if (requiresDryRun) {
       mutationWall.consumeDryRunToken(saveOpts.dryRunToken, 'git.entry.save', canonicalArgs);
+      if (typeof saveOpts.dryRunToken === 'string') {
+        pinnedUpdatedAtByToken.delete(saveOpts.dryRunToken);
+      }
     }
 
     if (expectedSha256 !== undefined || ifAbsent) {
@@ -1184,12 +1211,14 @@ export function createGitDriver(source, opts = {}) {
       });
     }
 
+    const pinnedDeletedAt = resolvePinnedTimestamp(removeOpts.deletedAt, removeOpts.dryRunToken);
     const canonicalArgs = {
       uri: normalizedSource.uri,
       packId,
       entryId,
       reasonCode,
       targetTrust,
+      deletedAt: pinnedDeletedAt,
       ...(replacedBy !== undefined ? { replacedBy } : {}),
       ...(removeOpts.branch ? { branch: removeOpts.branch } : {}),
     };
@@ -1197,6 +1226,7 @@ export function createGitDriver(source, opts = {}) {
     const requiresDryRun = transport === 'git-remote' || removeOpts.dryRun === true || opts.requireDryRunOnLocal === true;
     if (removeOpts.dryRun === true) {
       const issued = mutationWall.issueDryRunToken('git.entry.remove', canonicalArgs);
+      rememberPinnedTimestamp(issued.dryRunToken, pinnedDeletedAt);
       return {
         dryRun: true,
         dryRunToken: issued.dryRunToken,
@@ -1207,6 +1237,7 @@ export function createGitDriver(source, opts = {}) {
           packId,
           entryId,
           reasonCode,
+          deletedAt: pinnedDeletedAt,
           ...(replacedBy !== undefined ? { replacedBy } : {}),
           targetTrust,
           transport,
@@ -1216,13 +1247,15 @@ export function createGitDriver(source, opts = {}) {
 
     if (requiresDryRun) {
       mutationWall.consumeDryRunToken(removeOpts.dryRunToken, 'git.entry.remove', canonicalArgs);
+      if (typeof removeOpts.dryRunToken === 'string') {
+        pinnedUpdatedAtByToken.delete(removeOpts.dryRunToken);
+      }
     }
 
-    const deletedAt = new Date().toISOString();
     const tombstoneRow = {
       id: entryId,
       reasonCode,
-      deletedAt,
+      deletedAt: pinnedDeletedAt,
       emitterPackId: packId,
       ...(replacedBy !== undefined ? { replacedBy } : {}),
       targetTrust,
@@ -1254,7 +1287,7 @@ export function createGitDriver(source, opts = {}) {
         const nextManifest = {
           ...manifest,
           entryCount: built.entries.length,
-          updatedAt: deletedAt,
+          updatedAt: pinnedDeletedAt,
         };
         assertValidSchema('pack', nextManifest);
         const packPath = assertRepoPathContained(workDir, 'pack.jsonl').realPath;

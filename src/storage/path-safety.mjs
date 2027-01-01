@@ -23,7 +23,8 @@ export const ALLOWED_STORAGE_BUCKETS = Object.freeze(
 
 const SAFE_BUCKET_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const SAFE_EXT_RE = /^\.[a-z0-9]{1,16}$/;
-const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+export const WINDOWS_RESERVED_DEVICE_RE =
+  /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)$/i;
 
 export function assertSafeKeyString(key, label = 'Storage key') {
   if (typeof key !== 'string' || key.length === 0) {

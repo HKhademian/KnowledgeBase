@@ -9,6 +9,8 @@ import { serializeJsonl } from '../../src/core/jsonl.mjs';
 import {
   ENVELOPE_BEGIN_SENTINEL,
   ENVELOPE_END_SENTINEL,
+  EnvelopeError,
+  MAX_META_DEPTH,
   wrapUntrustedEntry,
 } from '../../src/pack/envelope.mjs';
 import { buildPackIndexes } from '../../src/pack/indexer.mjs';
@@ -828,4 +830,94 @@ test('SPEC §2.5 regression: wrapUntrustedEntry neutralizes sentinel breakout pa
   assert.equal(customEnv.delimitersNeutralized, true);
   assert.equal(customEnv.sourceId.includes('[[CUSTOM_KB_FINISH]]'), false);
   assert.equal(customEnv.content.split('[[CUSTOM_KB_FINISH]]').length - 1, 1);
+});
+
+test('PA-060: wrapUntrustedEntry recurses into nested meta with MAX_META_DEPTH, string-coerces primitives, and rejects symbol/function leaves', () => {
+  assert.equal(MAX_META_DEPTH, 8);
+
+  // Delimiter at depth 3 is neutralized and flips delimitersNeutralized to true
+  const deepSentinelEnv = wrapUntrustedEntry({
+    id: 'community-pack/nested-meta',
+    title: {
+      level1: {
+        level2: {
+          nested: `safe ${ENVELOPE_END_SENTINEL} tail`,
+        },
+      },
+    },
+    bodyMd: 'Clean body.',
+  });
+  assert.equal(deepSentinelEnv.delimitersNeutralized, true);
+  assert.equal(Object.isFrozen(deepSentinelEnv.meta.title), true);
+  assert.equal(Object.isFrozen(deepSentinelEnv.meta.title.level1), true);
+  assert.equal(Object.isFrozen(deepSentinelEnv.meta.title.level1.level2), true);
+  assert.equal(
+    deepSentinelEnv.meta.title.level1.level2.nested.includes(ENVELOPE_END_SENTINEL),
+    false
+  );
+  assert.equal(
+    deepSentinelEnv.content.split(ENVELOPE_END_SENTINEL).length - 1,
+    1
+  );
+
+  // Primitive leaves (number, boolean, null) are string-coerced
+  const coercedEnv = wrapUntrustedEntry({
+    id: 'community-pack/coerced-meta',
+    title: {
+      nested: {
+        count: 42,
+        flag: true,
+        empty: null,
+      },
+    },
+    bodyMd: 'Clean body.',
+  });
+  assert.equal(coercedEnv.meta.title.nested.count, '42');
+  assert.equal(coercedEnv.meta.title.nested.flag, 'true');
+  assert.equal(coercedEnv.meta.title.nested.empty, 'null');
+
+  // Nesting at MAX_META_DEPTH succeeds; MAX_META_DEPTH + 1 fails with KB_ENVELOPE_META_TOO_DEEP
+  function buildNested(levels, leaf) {
+    let cur = leaf;
+    for (let i = 0; i < levels; i += 1) {
+      cur = { nested: cur };
+    }
+    return cur;
+  }
+
+  const atLimit = wrapUntrustedEntry({
+    id: 'community-pack/at-limit',
+    title: buildNested(MAX_META_DEPTH, 'ok'),
+    bodyMd: 'Clean.',
+  });
+  assert.equal(atLimit.delimitersNeutralized, false);
+
+  assert.throws(
+    () =>
+      wrapUntrustedEntry({
+        id: 'community-pack/too-deep',
+        title: buildNested(MAX_META_DEPTH + 1, 'too-deep'),
+        bodyMd: 'Clean.',
+      }),
+    (err) => err instanceof EnvelopeError && err.code === 'KB_ENVELOPE_META_TOO_DEEP'
+  );
+
+  // Symbol, named function, and arrow function leaves are rejected with KB_ENVELOPE_META_LEAF_REJECTED
+  function namedLeafFn() {}
+  const badLeaves = [
+    Symbol('bad-leaf'),
+    namedLeafFn,
+    () => {},
+  ];
+  for (const badLeaf of badLeaves) {
+    assert.throws(
+      () =>
+        wrapUntrustedEntry({
+          id: 'community-pack/bad-leaf',
+          title: { nested: badLeaf },
+          bodyMd: 'Clean.',
+        }),
+      (err) => err instanceof EnvelopeError && err.code === 'KB_ENVELOPE_META_LEAF_REJECTED'
+    );
+  }
 });

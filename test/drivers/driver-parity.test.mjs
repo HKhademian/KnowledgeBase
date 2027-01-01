@@ -828,4 +828,73 @@ describe('SEC-P1-02 & SEC-P1-03: Static & Git Driver Security Hardening', () => 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('PA-060: git driver pins updatedAt and deletedAt timestamps across dry-run and confirm', async () => {
+    const tmp = makeTempDir('kb-git-pin-ts-');
+    try {
+      const packDir = path.join(tmp, 'pack');
+      const bareDir = path.join(tmp, 'bare.git');
+      fs.mkdirSync(packDir, { recursive: true });
+      createFixturePack(packDir);
+      await pushPackToBareRepo(packDir, bareDir);
+
+      const driver = createGitDriver(
+        {
+          id: 'parity-pack',
+          backend: 'git',
+          transport: 'git-local',
+          uri: bareDir,
+          trust: 'team',
+          mode: 'rw',
+        },
+        { requireDryRunOnLocal: true }
+      );
+
+      // Save without explicit meta.updatedAt: dry-run pins timestamp, confirm reuses it
+      const saveInput = {
+        meta: {
+          id: 'parity-pack/pinned-ts',
+          title: 'Pinned Timestamp Entry',
+          category: 'guides',
+          tags: ['pin'],
+          phrases: ['pinned timestamp'],
+        },
+        bodyMd: '# Pinned\n\nDeterministic timestamp across dry-run and confirm.\n',
+      };
+      const saveDry = await driver.saveEntry(saveInput, { dryRun: true });
+      assert.equal(saveDry.dryRun, true);
+      assert.equal(typeof saveDry.preview.updatedAt, 'string');
+
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      const saveConfirm = await driver.saveEntry(saveInput, { dryRunToken: saveDry.dryRunToken });
+      assert.equal(saveConfirm.ok, true);
+
+      const savedEntry = await driver.readEntry('parity-pack/pinned-ts');
+      assert.equal(savedEntry.meta.updatedAt, saveDry.preview.updatedAt);
+      const manifestAfterSave = await driver.getManifest();
+      assert.equal(manifestAfterSave.updatedAt, saveDry.preview.updatedAt);
+
+      // Remove without explicit deletedAt: dry-run pins timestamp, confirm reuses it
+      const removeDry = await driver.removeEntry('parity-pack/pinned-ts', {
+        dryRun: true,
+        reason: 'cleanup',
+      });
+      assert.equal(removeDry.dryRun, true);
+      assert.equal(typeof removeDry.preview.deletedAt, 'string');
+
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      const removeConfirm = await driver.removeEntry('parity-pack/pinned-ts', {
+        dryRunToken: removeDry.dryRunToken,
+        reason: 'cleanup',
+      });
+      assert.equal(removeConfirm.ok, true);
+      assert.equal(removeConfirm.tombstone.deletedAt, removeDry.preview.deletedAt);
+      const manifestAfterRemove = await driver.getManifest();
+      assert.equal(manifestAfterRemove.updatedAt, removeDry.preview.deletedAt);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -17,6 +17,7 @@ import {
   resolveIdleTimeoutPrecedence,
   resolveInstanceDir,
   resolveInstanceName,
+  resolveKbHome,
   validateInstanceName,
 } from '../../src/core/constants.mjs';
 import { resolveInstanceSelection } from '../../src/config/registries.mjs';
@@ -296,4 +297,92 @@ test('60m default idle TTL and strict parseIdleTimeout grammar', () => {
   const disabled = resolveIdleTimeoutPrecedence({ binding: 'never' });
   assert.equal(disabled.disabled, true);
   assert.equal(disabled.idleTimeoutMs, null);
+});
+
+test('PA-059: Win32 relative resolveKbHome absolutises and separates hash12 by cwd', () => {
+  const root = makeTempRoot('kb-win-rel-');
+  const dirA = path.join(root, 'proc-a');
+  const dirB = path.join(root, 'proc-b');
+  fs.mkdirSync(dirA, { recursive: true });
+  fs.mkdirSync(dirB, { recursive: true });
+  const origCwd = process.cwd();
+  try {
+    process.chdir(dirA);
+    const resolvedA = resolveKbHome({ platform: 'win32', home: 'relkb', env: {} });
+    assert.equal(path.win32.isAbsolute(resolvedA), true);
+    const pathsA = daemonPaths({ platform: 'win32', home: 'relkb', env: {}, username: 'dev' });
+
+    process.chdir(dirB);
+    const resolvedB = resolveKbHome({ platform: 'win32', home: 'relkb', env: {} });
+    assert.equal(path.win32.isAbsolute(resolvedB), true);
+    const pathsB = daemonPaths({ platform: 'win32', home: 'relkb', env: {}, username: 'dev' });
+
+    assert.notEqual(resolvedA, resolvedB);
+    assert.notEqual(pathsA.hash12, pathsB.hash12);
+  } finally {
+    process.chdir(origCwd);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PA-059: WSLENV translation of KB_HOME or HOME/p fails closed unless explicitly opted in', () => {
+  const root = makeTempRoot('kb-wslenv-');
+  try {
+    const secretHome = path.join(root, 'secret-kb-home-dir');
+    const symlinkHome = path.join(root, 'link-kb-home');
+    fs.mkdirSync(secretHome, { recursive: true });
+    fs.symlinkSync(secretHome, symlinkHome);
+
+    for (const [wslenv, expectedVar] of [
+      ['KB_HOME', 'KB_HOME'],
+      ['KB_HOME/p', 'KB_HOME'],
+      ['OTHER/u:KB_HOME/up', 'KB_HOME'],
+      ['HOME/p', 'HOME'],
+      ['FOO:HOME/wp', 'HOME'],
+    ]) {
+      assert.throws(
+        () => resolveKbHome({ env: { KB_HOME: secretHome, WSLENV: wslenv } }),
+        (err) =>
+          err &&
+          err.code === 'KB_WSLENV_TRANSLATION_REJECTED' &&
+          err.message.includes(expectedVar) &&
+          !err.message.includes(secretHome)
+      );
+    }
+
+    // HOME without /p flag is not path-translated and stays allowed
+    assert.equal(
+      resolveKbHome({ env: { KB_HOME: secretHome, WSLENV: 'HOME/u:OTHER/l' } }),
+      path.resolve(secretHome)
+    );
+
+    // Explicit opt-in requires an existing path and canonicalises via realpathSync.native
+    const missingPath = path.join(root, 'does-not-exist-yet');
+    assert.throws(
+      () =>
+        resolveKbHome({
+          env: {
+            KB_HOME: missingPath,
+            WSLENV: 'KB_HOME/p',
+            KB_WSL_PATH_TRANSLATION: '1',
+          },
+        }),
+      (err) =>
+        err &&
+        err.code === 'KB_WSLENV_TRANSLATION_REJECTED' &&
+        err.message.includes('KB_HOME') &&
+        !err.message.includes(missingPath)
+    );
+
+    const optedIn = resolveKbHome({
+      env: {
+        KB_HOME: symlinkHome,
+        WSLENV: 'KB_HOME/p',
+        KB_WSL_PATH_TRANSLATION: '1',
+      },
+    });
+    assert.equal(optedIn, fs.realpathSync.native(secretHome));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -285,18 +285,30 @@ test('idle exit waits for activeRequests === 0, wipes the RAM vault, and metadat
     return;
   }
   const sb = makeSandbox();
+  let fakeNowMs = 1_800_000_000_000;
+  let releaseLoader;
+  const loaderEntered = new Promise((resolve) => {
+    releaseLoader = resolve;
+  });
+  let finishLoader;
+  const loaderGate = new Promise((resolve) => {
+    finishLoader = resolve;
+  });
   const server = createDaemonServer({
     kbHome: sb.kbHome,
     tmpRoot: sb.tmpRoot,
-    idleTimeoutMs: 80,
+    idleTimeout: '10s',
+    now: () => fakeNowMs,
     indexLoader: async () => {
-      await sleep(220);
+      releaseLoader();
+      await loaderGate;
       return { entries: [] };
     },
   });
   let started;
   try {
     started = await server.start();
+    assert.equal(fs.existsSync(started.metadataFile), true, 'daemon.json must be written at start');
     const client = createDaemonClient({
       kbHome: sb.kbHome,
       tmpRoot: sb.tmpRoot,
@@ -306,9 +318,11 @@ test('idle exit waits for activeRequests === 0, wipes the RAM vault, and metadat
     assert.equal(server.vaultSize, 1);
 
     const slowRequest = client.request('index.query', { key: 'slow-pack', query: {} });
-    await sleep(120);
+    await loaderEntered;
+    fakeNowMs += 15_000;
     assert.equal(server.isRunning(), true, 'daemon must not exit mid-request');
     assert.equal(server.activeRequests, 1);
+    finishLoader();
     await slowRequest;
     const exitOutcome = await server.waitForExit();
     assert.equal(exitOutcome.reason, 'idle');
@@ -317,8 +331,33 @@ test('idle exit waits for activeRequests === 0, wipes the RAM vault, and metadat
     assert.equal(fs.existsSync(started.socketPath), false);
     assert.equal(fs.existsSync(started.metadataFile), false);
   } finally {
+    finishLoader();
     await server.stop();
     sb.cleanup();
+  }
+
+  // Programmatic idleTimeoutMs outside [10_000, 86_400_000] is rejected with IdleTimeoutError
+  const sbReject = makeSandbox();
+  try {
+    for (const invalidMs of [500, 9999, 86_400_001, 0, -1, 10_000.5]) {
+      assert.throws(
+        () =>
+          createDaemonServer({
+            kbHome: sbReject.kbHome,
+            tmpRoot: sbReject.tmpRoot,
+            idleTimeoutMs: invalidMs,
+          }),
+        (err) => err && err.name === 'IdleTimeoutError' && err.code === 'E_INVALID_IDLE_TIMEOUT'
+      );
+    }
+    const disabledServer = createDaemonServer({
+      kbHome: sbReject.kbHome,
+      tmpRoot: sbReject.tmpRoot,
+      idleTimeoutMs: null,
+    });
+    assert.equal(disabledServer.idleTimeoutMs, null);
+  } finally {
+    sbReject.cleanup();
   }
 
   // Metadata write throttle + start-time TTL fields

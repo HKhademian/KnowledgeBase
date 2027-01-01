@@ -18,6 +18,7 @@ import {
   validatePackId,
 } from '../pack/trust.mjs';
 import { isPlainObject } from '../storage/contract.mjs';
+import { WINDOWS_RESERVED_DEVICE_RE } from '../storage/path-safety.mjs';
 
 export const INDEX_KINDS = Object.freeze([
   'entries',
@@ -74,6 +75,12 @@ export function assertValidIndexKind(kind) {
   return kind;
 }
 
+function segmentStem(seg) {
+  const trimmed = seg.replace(/[. ]+$/, '');
+  const dotIndex = trimmed.indexOf('.');
+  return dotIndex === -1 ? trimmed : trimmed.slice(0, dotIndex);
+}
+
 export function assertSafeRelativePosixPath(relPath, label = 'path') {
   if (typeof relPath !== 'string' || relPath.length === 0 || relPath.length > 1024) {
     throw new DriverError(`${label} must be a non-empty string`, {
@@ -100,6 +107,18 @@ export function assertSafeRelativePosixPath(relPath, label = 'path') {
   for (const seg of segments) {
     if (seg.length === 0 || seg === '.' || seg === '..') {
       throw new DriverError(`Traversal segment prohibited in ${label}: '${relPath}'`, {
+        code: 'KB_PATH_CONTAINMENT_VIOLATION',
+        statusCode: 400,
+      });
+    }
+    if (seg.endsWith('.') || seg.endsWith(' ')) {
+      throw new DriverError(`Trailing dot or space prohibited in ${label}: '${relPath}'`, {
+        code: 'KB_PATH_CONTAINMENT_VIOLATION',
+        statusCode: 400,
+      });
+    }
+    if (WINDOWS_RESERVED_DEVICE_RE.test(segmentStem(seg))) {
+      throw new DriverError(`Reserved Windows device name prohibited in ${label}: '${relPath}'`, {
         code: 'KB_PATH_CONTAINMENT_VIOLATION',
         statusCode: 400,
       });
@@ -299,16 +318,28 @@ export function normalizeRepoHead(rawHead, defaults = {}) {
   }
 
   const packId = validatePackId(rawHead.packId ?? packJson?.packId ?? defaults.packId);
-  const sourceKey = String(rawHead.sourceKey ?? defaults.sourceKey ?? packId);
-  if (sourceKey.trim().length === 0 || sourceKey.includes('\0')) {
+  if (rawHead.sourceKey !== undefined && typeof rawHead.sourceKey !== 'string') {
+    throw new DriverError('RepoHead.sourceKey must be a string', {
+      code: 'KB_INVALID_HEAD',
+      statusCode: 500,
+    });
+  }
+  const sourceKey = rawHead.sourceKey ?? defaults.sourceKey ?? packId;
+  if (typeof sourceKey !== 'string' || sourceKey.trim().length === 0 || sourceKey.includes('\0')) {
     throw new DriverError('RepoHead.sourceKey must be a non-empty safe string', {
       code: 'KB_INVALID_HEAD',
       statusCode: 500,
     });
   }
 
-  const activeSha = String(rawHead.activeSha ?? defaults.activeSha ?? '');
-  if (activeSha.trim().length === 0 || activeSha.includes('\0')) {
+  if (rawHead.activeSha !== undefined && typeof rawHead.activeSha !== 'string') {
+    throw new DriverError('RepoHead.activeSha must be a string', {
+      code: 'KB_INVALID_HEAD',
+      statusCode: 500,
+    });
+  }
+  const activeSha = rawHead.activeSha ?? defaults.activeSha ?? '';
+  if (typeof activeSha !== 'string' || activeSha.trim().length === 0 || activeSha.includes('\0')) {
     throw new DriverError('RepoHead.activeSha must be a non-empty safe string', {
       code: 'KB_INVALID_HEAD',
       statusCode: 500,
@@ -321,9 +352,20 @@ export function normalizeRepoHead(rawHead, defaults = {}) {
       ? effectiveTrust(defaults.sourceTrust, rawTrust)
       : normalizeTrust(rawTrust);
 
-  const updatedAt = String(
-    rawHead.updatedAt ?? packJson?.updatedAt ?? defaults.updatedAt ?? new Date(0).toISOString()
-  );
+  if (rawHead.updatedAt !== undefined && typeof rawHead.updatedAt !== 'string') {
+    throw new DriverError('RepoHead.updatedAt must be a string', {
+      code: 'KB_INVALID_HEAD',
+      statusCode: 500,
+    });
+  }
+  const updatedAt =
+    rawHead.updatedAt ?? packJson?.updatedAt ?? defaults.updatedAt ?? new Date(0).toISOString();
+  if (typeof updatedAt !== 'string' || updatedAt.trim().length === 0 || updatedAt.includes('\0')) {
+    throw new DriverError('RepoHead.updatedAt must be a non-empty safe string', {
+      code: 'KB_INVALID_HEAD',
+      statusCode: 500,
+    });
+  }
   const etag =
     typeof rawHead.etag === 'string' && rawHead.etag.length > 0
       ? rawHead.etag

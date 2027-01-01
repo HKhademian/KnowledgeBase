@@ -12,6 +12,7 @@ import {
   DAEMON_MAX_OLD_SPACE_MB,
   DAEMON_METADATA_THROTTLE_MS,
   E_ALREADY_RUNNING,
+  IdleTimeoutError,
   VAULT_AUTO_LOCK_MS,
   detectLegacySocketPath,
   parseIdleTimeout,
@@ -254,8 +255,15 @@ function resolveServerIdleConfig(opts, paths) {
     if (opts.idleTimeoutMs === null) {
       return { idleTimeoutMs: null, disabled: true, source: 'option' };
     }
-    if (typeof opts.idleTimeoutMs !== 'number' || !Number.isFinite(opts.idleTimeoutMs) || opts.idleTimeoutMs <= 0) {
-      throw new RangeError('idleTimeoutMs must be a positive finite number or null');
+    if (
+      typeof opts.idleTimeoutMs !== 'number' ||
+      !Number.isSafeInteger(opts.idleTimeoutMs) ||
+      opts.idleTimeoutMs < DAEMON_IDLE_TIMEOUT_MIN_MS ||
+      opts.idleTimeoutMs > DAEMON_IDLE_TIMEOUT_MAX_MS
+    ) {
+      throw new IdleTimeoutError(
+        `idleTimeoutMs must be null or an integer within ${DAEMON_IDLE_TIMEOUT_MIN_MS}..${DAEMON_IDLE_TIMEOUT_MAX_MS} ms`
+      );
     }
     return { idleTimeoutMs: opts.idleTimeoutMs, disabled: false, source: 'option' };
   }
@@ -1223,21 +1231,10 @@ export function createDaemonServer(opts = {}) {
       return true;
     } catch (err) {
       if (rethrow) {
-        // Test-only sub-second idleTimeoutMs injections fall outside the production metadata
-        // schema (10s..24h); path hardening already ran first, so keep those tests starting
-        // while every filesystem/security/schema error fails closed.
-        const isTestOnlyShortTtl =
-          err?.code === 'KB_REGISTRY_SCHEMA_INVALID' &&
-          opts.idleTimeoutMs !== undefined &&
-          idleTimeoutMs !== null &&
-          (idleTimeoutMs < DAEMON_IDLE_TIMEOUT_MIN_MS ||
-            idleTimeoutMs > DAEMON_IDLE_TIMEOUT_MAX_MS);
-        if (!isTestOnlyShortTtl) {
-          throw new DaemonSecurityError(
-            `Unable to write daemon.json metadata at start: ${err?.message ?? String(err)}`,
-            { code: 'KB_DAEMON_METADATA_WRITE_FAILED', cause: err }
-          );
-        }
+        throw new DaemonSecurityError(
+          `Unable to write daemon.json metadata at start: ${err?.message ?? String(err)}`,
+          { code: 'KB_DAEMON_METADATA_WRITE_FAILED', cause: err }
+        );
       }
       return false;
     }
