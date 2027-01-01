@@ -67,8 +67,26 @@ jobs:
           $wslExe = Get-Command wsl.exe -ErrorAction SilentlyContinue
           $wslReady = $false
           if ($wslExe) {
-            & $wslExe.Source --status *> $null
-            if ($LASTEXITCODE -eq 0) {
+            $prevWslUtf8 = $env:WSL_UTF8
+            $env:WSL_UTF8 = '1'
+            try {
+              $distroOutput = & $wslExe.Source --list --quiet 2>&1
+              $listExit = $LASTEXITCODE
+            } finally {
+              if ($null -eq $prevWslUtf8) {
+                Remove-Item Env:WSL_UTF8 -ErrorAction SilentlyContinue
+              } else {
+                $env:WSL_UTF8 = $prevWslUtf8
+              }
+            }
+            $distros = @()
+            if ($listExit -eq 0 -and $null -ne $distroOutput) {
+              $distros = @(
+                ($distroOutput | ForEach-Object { ("$_" -replace "`0", "").Trim() }) |
+                  Where-Object { $_ -ne '' -and $_ -notmatch 'no installed distributions' }
+              )
+            }
+            if ($distros.Count -gt 0) {
               $wslReady = $true
             }
           }
@@ -76,7 +94,7 @@ jobs:
             & $wslExe.Source -- node scripts/ci/probe-platform.mjs --leg wsl2
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            Write-Host "wsl2 probe: skipped (WSL not installed on runner)"
+            Write-Host "wsl2 probe: skipped (no WSL distribution installed on runner)"
           }
           node --test test/ci/platform-matrix.test.mjs test/ci/cross-os-negative.test.mjs
           npm run check:zero-leak

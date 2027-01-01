@@ -422,6 +422,8 @@ test('TC-P1-02: case-insensitive path collision detector catches file and direct
   withTempDir((tmp) => {
     writeSyntheticPack(tmp);
     const canonicalTmp = fs.realpathSync(tmp);
+    const realReadmePath = path.join(canonicalTmp, 'README.md');
+    const fakeLowerReadmePath = path.join(canonicalTmp, 'readme.md');
     const mockFs = {
       ...fs,
       readdirSync(targetDir, ...rest) {
@@ -431,6 +433,18 @@ test('TC-P1-02: case-insensitive path collision detector catches file and direct
           return [...list, 'readme.md'];
         }
         return list;
+      },
+      lstatSync(targetPath, ...rest) {
+        if (targetPath === fakeLowerReadmePath) {
+          return fs.lstatSync(realReadmePath, ...rest);
+        }
+        return fs.lstatSync(targetPath, ...rest);
+      },
+      realpathSync(targetPath, ...rest) {
+        if (targetPath === fakeLowerReadmePath) {
+          return realReadmePath;
+        }
+        return fs.realpathSync(targetPath, ...rest);
       },
     };
 
@@ -575,6 +589,9 @@ test('TC-P1-02: nested */index/ directories are indexed while root index/ is ski
     const mockFs = {
       ...fs,
       readdirSync(targetDir, ...rest) {
+        if (targetDir === fakeUpperIndexDir) {
+          return [];
+        }
         const real = fs.realpathSync(targetDir);
         if (real === canonicalTmp) {
           const list = fs.readdirSync(targetDir, ...rest);

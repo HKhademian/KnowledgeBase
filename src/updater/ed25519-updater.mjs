@@ -12,7 +12,7 @@ import {
 export const PINNED_RELEASE_PUBKEYS = Object.freeze([
   [
     '-----BEGIN PUBLIC KEY-----',
-    'MCowBQYDK2VwAyEAugGqxppJtgFodqFkHp2xseCvF7Li+T1DX2BUd3Nry8Y=',
+    'MCowBQYDK2VwAyEA43nPNkG8RkHVZ/wxgm5jeya7OvDecZnekZU1Io7NNkU=',
     '-----END PUBLIC KEY-----',
   ].join('\n'),
 ]);

@@ -10,6 +10,7 @@ import {
   daemonPaths,
 } from '../../src/core/constants.mjs';
 import { writeEndpoints, writeSources } from '../../src/config/registries.mjs';
+import { encryptScryptVault, writeScryptVaultFile } from '../../src/bootstrap/keychain.mjs';
 import { writeMcpConfig } from '../../src/bootstrap/mcp-writers.mjs';
 import {
   ALL_INSTRUCTION_FILES,
@@ -149,6 +150,14 @@ async function setupHealthyEnv() {
     ],
     { home: kbHome }
   );
+
+  // DOC-05: 0600 AES-256-GCM scrypt vault required for declared authRefs on headless Linux
+  const vaultObj = encryptScryptVault(
+    { 'core-api-ref': crypto.randomBytes(16).toString('hex') },
+    crypto.randomBytes(16).toString('hex'),
+    { N: 16384 }
+  );
+  writeScryptVaultFile(path.join(kbHome, 'vault.scrypt.json'), vaultObj);
 
   // DOC-08: Daemon IPC directory (0700) & daemonToken (0600)
   const paths = daemonPaths({ home: kbHome, tmpRoot });
@@ -569,6 +578,7 @@ describe('PA-030 security regressions: kb doctor false-pass hardening', () => {
       assert.equal(badAuth.status, 'fail');
       assert.match(badAuth.detail, /core-api-ref/);
 
+      fs.unlinkSync(path.join(env.kbHome, 'vault.scrypt.json'));
       const noVault = await checkDoc05KeychainHygiene({
         ...env.opts,
         platform: 'linux',
