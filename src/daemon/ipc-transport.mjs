@@ -574,10 +574,162 @@ export function buildWindowsPipeAclCommand(pipePath, opts = {}) {
     options: Object.freeze({
       ...WINDOWS_PIPE_ACL_EXEC_OPTIONS,
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: 15000,
       env: { ...env, KB_PIPE_PATH: pipePath },
     }),
   });
+}
+
+export function buildWindowsPipeHardenCommand(pipePath, opts = {}) {
+  validateWindowsPipePath(pipePath);
+  const allowSystemSid = resolveSidOpt(opts.allowSystemSid, 'allowSystemSid');
+  const allowAdministratorsSid = resolveSidOpt(opts.allowAdministratorsSid, 'allowAdministratorsSid');
+  const baseEnv = opts.env ? { ...process.env, ...opts.env } : { ...process.env };
+  const systemRoot = baseEnv.SystemRoot || 'C:\\Windows';
+  const executable = path.win32.join(
+    systemRoot,
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe'
+  );
+
+  // libuv creates Windows named pipes with the process token's default DACL, which can grant
+  // Everyone (S-1-1-0). Replace it with an explicit PROTECTED DACL granting FullControl strictly
+  // to the current user SID (plus SYSTEM / elevated Administrators when enabled), via
+  // CreateFileW(READ_CONTROL | WRITE_DAC) + SetSecurityInfo(SE_KERNEL_OBJECT).
+  const csharp = [
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public static class KbPipeAcl {',
+    '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]',
+    'public static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);',
+    '[DllImport("kernel32.dll", SetLastError = true)]',
+    'public static extern bool CloseHandle(IntPtr h);',
+    '[DllImport("advapi32.dll", SetLastError = true)]',
+    'public static extern uint SetSecurityInfo(IntPtr handle, int objType, uint secInfo, IntPtr owner, IntPtr group, byte[] dacl, IntPtr sacl);',
+    '}',
+  ].join(' ');
+
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    '$pipePath = $env:KB_PIPE_PATH',
+    '$allowSystem = ($env:KB_PIPE_ALLOW_SYSTEM -ne "0")',
+    '$allowAdmins = ($env:KB_PIPE_ALLOW_ADMINS -ne "0")',
+    '$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()',
+    '$currentSid = $identity.User.Value',
+    '$isElevatedAdmin = (New-Object System.Security.Principal.WindowsPrincipal($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)',
+    'try {',
+    `  if (-not ("KbPipeAcl" -as [type])) { Add-Type -Language CSharp -TypeDefinition '${csharp}' }`,
+    '  $dacl = New-Object System.Security.AccessControl.DiscretionaryAcl($false, $false, 4)',
+    '  $full = [int][System.IO.Pipes.PipeAccessRights]::FullControl',
+    '  $allow = [System.Security.AccessControl.AccessControlType]::Allow',
+    '  $noneInh = [System.Security.AccessControl.InheritanceFlags]::None',
+    '  $noneProp = [System.Security.AccessControl.PropagationFlags]::None',
+    '  $dacl.AddAccess($allow, (New-Object System.Security.Principal.SecurityIdentifier($currentSid)), $full, $noneInh, $noneProp)',
+    '  if ($allowSystem) { $dacl.AddAccess($allow, (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")), $full, $noneInh, $noneProp) }',
+    '  if ($allowAdmins -and $isElevatedAdmin) { $dacl.AddAccess($allow, (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")), $full, $noneInh, $noneProp) }',
+    '  $daclBytes = New-Object byte[] $dacl.BinaryLength',
+    '  $dacl.GetBinaryForm($daclBytes, 0)',
+    '  $h = [KbPipeAcl]::CreateFileW($pipePath, 0x00060000, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)',
+    '  if ($h -eq [IntPtr]::Zero -or $h -eq ([IntPtr](-1))) { $e = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error(); @{ ok = $false; reason = "CreateFileW failed with Win32 error $e" } | ConvertTo-Json -Depth 5 -Compress; exit 0 }',
+    '  try {',
+    '    $rc = [KbPipeAcl]::SetSecurityInfo($h, 6, ([uint32]2147483652), [IntPtr]::Zero, [IntPtr]::Zero, $daclBytes, [IntPtr]::Zero)',
+    '    if ($rc -ne 0) { @{ ok = $false; reason = "SetSecurityInfo failed with Win32 error $rc" } | ConvertTo-Json -Depth 5 -Compress; exit 0 }',
+    '    $sids = @($currentSid)',
+    '    if ($allowSystem) { $sids += "S-1-5-18" }',
+    '    if ($allowAdmins -and $isElevatedAdmin) { $sids += "S-1-5-32-544" }',
+    '    @{ ok = $true; currentSid = $currentSid; isElevatedAdmin = $isElevatedAdmin; allowedSids = @($sids) } | ConvertTo-Json -Depth 5 -Compress',
+    '  } finally {',
+    '    [void][KbPipeAcl]::CloseHandle($h)',
+    '  }',
+    '} catch {',
+    '  @{ ok = $false; reason = $_.Exception.Message } | ConvertTo-Json -Depth 5 -Compress',
+    '}',
+  ]
+    .join('; ')
+    .replace(/\{; /g, '{ ')
+    .replace(/;\s+\}/g, ' }');
+
+  return Object.freeze({
+    executable,
+    args: Object.freeze(['-NoProfile', '-NonInteractive', '-Command', script]),
+    options: Object.freeze({
+      ...WINDOWS_PIPE_ACL_EXEC_OPTIONS,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: {
+        ...baseEnv,
+        KB_PIPE_PATH: pipePath,
+        KB_PIPE_ALLOW_SYSTEM: allowSystemSid ? '1' : '0',
+        KB_PIPE_ALLOW_ADMINS: allowAdministratorsSid ? '1' : '0',
+      },
+    }),
+  });
+}
+
+function evaluateWindowsPipeHardenResult(pipePath, rawResult) {
+  if (rawResult === true) {
+    return { ok: true, pipePath };
+  }
+  if (!isPlainObject(rawResult) || rawResult.ok !== true) {
+    const reason = isPlainObject(rawResult) && rawResult.reason ? `: ${String(rawResult.reason)}` : '';
+    throw new DaemonSecurityError(`Windows Named Pipe ACL hardening failed${reason}`, {
+      code: 'KB_DAEMON_PIPE_ACL_INVALID',
+    });
+  }
+  return {
+    ok: true,
+    pipePath,
+    currentSid: rawResult.currentSid ?? null,
+    isElevatedAdmin: rawResult.isElevatedAdmin === true,
+    allowedSids: Array.isArray(rawResult.allowedSids) ? rawResult.allowedSids : [],
+  };
+}
+
+export function hardenWindowsPipeAcl(pipePath, opts = {}) {
+  validateWindowsPipePath(pipePath);
+  resolveSidOpt(opts.allowSystemSid, 'allowSystemSid');
+  resolveSidOpt(opts.allowAdministratorsSid, 'allowAdministratorsSid');
+
+  if (typeof opts.aclHardener === 'function') {
+    const hardened = opts.aclHardener(pipePath, opts);
+    if (hardened && typeof hardened.then === 'function') {
+      return hardened.then((resolved) => evaluateWindowsPipeHardenResult(pipePath, resolved));
+    }
+    return evaluateWindowsPipeHardenResult(pipePath, hardened);
+  }
+
+  const platform = opts.platform ?? process.platform;
+  if (platform !== 'win32' || process.platform !== 'win32') {
+    throw new DaemonSecurityError(
+      'Windows Named Pipe ACL hardening requires a win32 host or an explicit aclHardener',
+      { code: 'KB_DAEMON_PIPE_ACL_UNVERIFIABLE' }
+    );
+  }
+
+  const cmd = buildWindowsPipeHardenCommand(pipePath, opts);
+  let stdout;
+  try {
+    stdout = execFileSync(cmd.executable, cmd.args, cmd.options);
+  } catch (err) {
+    throw new DaemonSecurityError('Failed to harden Windows Named Pipe ACL', {
+      code: 'KB_DAEMON_PIPE_ACL_INVALID',
+      cause: err,
+    });
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(String(stdout).trim());
+  } catch (err) {
+    throw new DaemonSecurityError('Invalid JSON output from Windows Named Pipe ACL hardening helper', {
+      code: 'KB_DAEMON_PIPE_ACL_INVALID',
+      cause: err,
+    });
+  }
+
+  return evaluateWindowsPipeHardenResult(pipePath, parsed);
 }
 
 function evaluateWindowsPipeAclResult(pipePath, rawResult, opts = {}) {

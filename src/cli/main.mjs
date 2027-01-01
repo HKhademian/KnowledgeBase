@@ -1870,15 +1870,16 @@ async function cmdDaemon(ctx, argv) {
       env: { ...ctx.env, KB_HOME: ctx.kbHome },
     });
     child.unref();
-    const deadline = Date.now() + 5000;
+    const startTimeoutMs = process.platform === 'win32' ? 15000 : 5000;
+    const deadline = Date.now() + startTimeoutMs;
     let status = { running: false };
     while (Date.now() < deadline) {
       status = await getDaemonStatus(opts);
-      if (status.running) break;
+      if (status.running && status.lastActivityAt !== null) break;
       await sleepMs(100);
     }
-    if (!status.running) {
-      const err = new Error('kb-daemon did not become available within 5 s');
+    if (!status.running || status.lastActivityAt === null) {
+      const err = new Error(`kb-daemon did not become available within ${startTimeoutMs / 1000} s`);
       err.code = 'KB_DAEMON_START_TIMEOUT';
       throw err;
     }

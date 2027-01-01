@@ -37,6 +37,7 @@ import {
   createIpcNetServer,
   ensureSafeSocketDir,
   hardenBoundSocketFile,
+  hardenWindowsPipeAcl,
   isDaemonSecurityError,
   resolveCurrentUid,
   resolveDaemonEndpoint,
@@ -2081,6 +2082,19 @@ export function createDaemonServer(opts = {}) {
             'Windows Named Pipe ACL cannot be verified on a non-win32 host without an explicit aclChecker',
             { code: 'KB_DAEMON_PIPE_ACL_UNVERIFIABLE' }
           );
+        }
+        if (
+          typeof opts.aclHardener === 'function' ||
+          (paths.platform === 'win32' && process.platform === 'win32' && typeof opts.aclChecker !== 'function')
+        ) {
+          await hardenWindowsPipeAcl(paths.pipePath, {
+            aclHardener: opts.aclHardener,
+            currentSid: opts.currentSid,
+            allowSystemSid: opts.allowSystemSid,
+            allowAdministratorsSid: opts.allowAdministratorsSid,
+            platform: paths.platform,
+            env: opts.env,
+          });
         }
         await verifyWindowsPipeAcl(paths.pipePath, {
           aclChecker: opts.aclChecker,

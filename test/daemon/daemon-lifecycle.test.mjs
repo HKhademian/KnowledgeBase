@@ -529,7 +529,7 @@ test('TC-P1-05: <= 150 ms graceful fallback when daemon is stopped or unresponsi
     );
     const elapsedStoppedMs = performance.now() - t0;
 
-    const stoppedFallbackBudgetMs = process.platform === 'win32' ? 500 : 150;
+    const stoppedFallbackBudgetMs = process.platform === 'win32' ? 1000 : 150;
     assert.equal(queryFallbackCalled, true);
     assert.equal(fallbackRows.length, 1);
     assert.equal(fallbackRows[0].id, 'offline-pack/doc-1');

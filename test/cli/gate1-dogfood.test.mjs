@@ -167,7 +167,10 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
     const search = await runKb(['--home', sandbox.kbHome, 'entry', 'search', 'microkernel', '--json']);
     assert.equal(search.code, 0, search.stderr);
     const results = parseJson(search.stdout);
-    assert.ok(results.entries.length > 0);
+    assert.ok(
+      results.entries.length > 0,
+      `Expected search entries; got sources=${JSON.stringify(results.sources)} errors=${JSON.stringify(results.errors)}`
+    );
     assert.equal(results.entries.every((entry) => !('bodyMd' in entry)), true);
     assert.doesNotMatch(search.stdout, /DOGFOOD_BODY_MARKER/);
 
@@ -220,7 +223,10 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
     ]);
     assert.equal(search.code, 0, search.stderr);
     const results = parseJson(search.stdout);
-    assert.ok(results.entries.length > 0);
+    assert.ok(
+      results.entries.length > 0,
+      `Expected daemon search entries; got sources=${JSON.stringify(results.sources)} errors=${JSON.stringify(results.errors)}`
+    );
     assert.equal(results.sources[0].via, 'daemon', 'static-fs search must be served by the RAM daemon when available');
 
     const stop = await runKb(['--home', sandbox.kbHome, '--tmp-root', sandbox.tmpRoot, 'daemon', 'stop', '--json']);

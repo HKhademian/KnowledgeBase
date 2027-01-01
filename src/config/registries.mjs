@@ -140,14 +140,14 @@ function canonicalizeExistingDir(rawDir, opts = {}) {
       code: 'KB_REGISTRY_INVALID_DIR',
     });
   }
-  if (platform === 'win32') {
+  if (platform === 'win32' && process.platform !== 'win32') {
     let normalized = path.win32.normalize(rawDir).toLowerCase();
     if (/^[a-z]:\\$/.test(normalized)) return normalized;
     normalized = normalized.replace(/\\+$/, '');
     if (/^[a-z]:$/.test(normalized)) return `${normalized}\\`;
     return normalized;
   }
-  const resolved = path.resolve(rawDir);
+  const resolved = platform === 'win32' ? path.win32.resolve(rawDir) : path.resolve(rawDir);
   let stat = null;
   try {
     stat = fs.lstatSync(resolved);
@@ -165,7 +165,10 @@ function canonicalizeExistingDir(rawDir, opts = {}) {
         code: 'KB_REGISTRY_INVALID_DIR',
       });
     }
-    return fs.realpathSync(resolved);
+    const real = fs.realpathSync(resolved);
+    return platform === 'win32'
+      ? canonicalBindingComparisonKey(real, { ...opts, platform })
+      : real;
   }
   return canonicalizeKbHome({ home: resolved, platform });
 }
@@ -198,7 +201,14 @@ export function readBindings(opts = {}) {
   const raw = fs.readFileSync(hardened.resolved);
   if (raw.length === 0) return [];
   const rows = parseJsonl(raw);
-  return rows.map((row) => validateBindingRecord(row, opts));
+  const platform = opts.platform ?? process.platform;
+  return rows.map((row) => {
+    const validated = validateBindingRecord(row, opts);
+    if (platform === 'win32') {
+      validated.dir = canonicalBindingComparisonKey(validated.dir, { ...opts, platform });
+    }
+    return validated;
+  });
 }
 
 export function writeBindings(rows, opts = {}) {
@@ -300,11 +310,20 @@ export function removeBinding(rawDir, opts = {}) {
       : path.resolve(String(rawDir));
   }
   const existing = readBindings(opts);
+  const platform = opts.platform ?? process.platform;
   const next = existing.filter((row) => {
-    let rowCanonical = row.dir;
+    let rowCanonical =
+      platform === 'win32'
+        ? canonicalBindingComparisonKey(row.dir, { ...opts, platform })
+        : row.dir;
     try {
-      if ((opts.platform ?? process.platform) !== 'win32') {
+      if (platform !== 'win32') {
         rowCanonical = fs.realpathSync(path.resolve(row.dir));
+      } else if (process.platform === 'win32') {
+        rowCanonical = canonicalBindingComparisonKey(
+          fs.realpathSync(path.win32.resolve(row.dir)),
+          { ...opts, platform }
+        );
       }
     } catch {
       // Keep stored canonical form when directory no longer exists.
@@ -341,10 +360,10 @@ export function resolveBindingForDirectory(rawDir, opts = {}) {
   let best = null;
   for (const row of rows) {
     let boundCanonical;
-    if (platform === 'win32') {
-      boundCanonical = path.win32.normalize(row.dir).toLowerCase().replace(/\\+$/, '');
+    if (platform === 'win32' && process.platform !== 'win32') {
+      boundCanonical = canonicalBindingComparisonKey(row.dir, { ...opts, platform });
     } else {
-      const resolved = path.resolve(row.dir);
+      const resolved = platform === 'win32' ? path.win32.resolve(row.dir) : path.resolve(row.dir);
       let stat;
       try {
         stat = fs.lstatSync(resolved);
@@ -375,7 +394,11 @@ export function resolveBindingForDirectory(rawDir, opts = {}) {
         });
         continue;
       }
-      boundCanonical = fs.realpathSync(resolved);
+      const real = fs.realpathSync(resolved);
+      boundCanonical =
+        platform === 'win32'
+          ? canonicalBindingComparisonKey(real, { ...opts, platform })
+          : real;
     }
     if (!isPathSegmentMatch(canonicalCandidate, boundCanonical, platform)) continue;
     if (best === null || boundCanonical.length > best.canonicalDir.length) {

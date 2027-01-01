@@ -653,7 +653,9 @@ test('constants.mjs: resolveKbHome, daemonPaths, release pointer, IPC methods, r
       return path.resolve('/tmp');
     }
   })();
-  const canonicalHome = path.join(canonicalTmp, 'kb-test-home');
+  const rawCanonicalHome = path.join(canonicalTmp, 'kb-test-home');
+  const canonicalHome =
+    process.platform === 'win32' ? rawCanonicalHome.toLowerCase() : rawCanonicalHome;
   const expectedHash = crypto
     .createHash('sha256')
     .update(`${canonicalHome}\0default`, 'utf8')

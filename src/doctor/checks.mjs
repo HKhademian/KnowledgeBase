@@ -172,7 +172,7 @@ function scannedBindingsWarnings(opts, kbHome, platform, expectedUid) {
       return { warnings, error: `bindings.jsonl validation failed: ${err.message}` };
     }
     for (const row of rows) {
-      if (platform === 'win32') continue;
+      if (platform === 'win32' && process.platform !== 'win32') continue;
       const dirPath = path.resolve(row.dir);
       try {
         const dStat = fs.lstatSync(dirPath);

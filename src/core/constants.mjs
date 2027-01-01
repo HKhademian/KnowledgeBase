@@ -106,16 +106,39 @@ export function resolveInstanceName(opts = {}) {
   return DEFAULT_INSTANCE_NAME;
 }
 
+function normalizeWin32Lower(p) {
+  let normalized = path.win32.normalize(p).toLowerCase();
+  if (/^[a-z]:\\$/.test(normalized)) return normalized;
+  normalized = normalized.replace(/\\+$/, '');
+  if (/^[a-z]:$/.test(normalized)) return `${normalized}\\`;
+  return normalized;
+}
+
 export function canonicalizeKbHome(opts = {}) {
   const platform = opts.platform ?? process.platform;
   const raw = resolveKbHome(opts);
 
   if (platform === 'win32' || isWindowsAbsolutePath(raw)) {
-    let normalized = path.win32.normalize(raw).toLowerCase();
-    if (/^[a-z]:\\$/.test(normalized)) return normalized;
-    normalized = normalized.replace(/\\+$/, '');
-    if (/^[a-z]:$/.test(normalized)) return `${normalized}\\`;
-    return normalized;
+    if (process.platform === 'win32') {
+      let current = path.win32.resolve(raw);
+      const tail = [];
+      for (;;) {
+        try {
+          const real = fs.realpathSync(current);
+          const joined = tail.length === 0 ? real : path.win32.join(real, ...tail.reverse());
+          return normalizeWin32Lower(joined);
+        } catch (err) {
+          if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
+            throw err;
+          }
+          const parent = path.win32.dirname(current);
+          if (parent === current) return normalizeWin32Lower(raw);
+          tail.push(path.win32.basename(current));
+          current = parent;
+        }
+      }
+    }
+    return normalizeWin32Lower(raw);
   }
 
   let current = path.resolve(raw);

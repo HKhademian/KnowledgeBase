@@ -16,9 +16,11 @@ import {
   assertZeroTcpOptions,
   boundSocketIdentityMatches,
   buildWindowsPipeAclCommand,
+  buildWindowsPipeHardenCommand,
   captureBoundSocketIdentity,
   createIpcNetServer,
   ensureSafeSocketDir,
+  hardenWindowsPipeAcl,
   isDaemonSecurityError,
   isDaemonUnavailableError,
   sendIpcRequest,
@@ -699,6 +701,80 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
   assert.equal(/\{;|;\s*\}/.test(script), false);
   // The pipe path travels via the environment only, never interpolated into the script
   assert.equal(script.includes(winPaths.pipePath), false);
+
+  // Verify buildWindowsPipeHardenCommand strips broad SIDs via an explicit protected kernel DACL
+  // with zero string interpolation and shell: false / windowsHide: true.
+  const hardenCmd = buildWindowsPipeHardenCommand(winPaths.pipePath, {
+    env: { SystemRoot: 'C:\\Windows' },
+  });
+  assert.equal(hardenCmd.options.shell, false);
+  assert.equal(hardenCmd.options.windowsHide, true);
+  assert.equal(hardenCmd.options.env.KB_PIPE_PATH, winPaths.pipePath);
+  assert.equal(hardenCmd.options.env.KB_PIPE_ALLOW_SYSTEM, '1');
+  assert.equal(hardenCmd.options.env.KB_PIPE_ALLOW_ADMINS, '1');
+  assert.ok(hardenCmd.args.includes('-NoProfile'));
+  assert.ok(hardenCmd.args.includes('-NonInteractive'));
+  const hardenScript = hardenCmd.args[hardenCmd.args.length - 1];
+  assert.equal(hardenScript.includes(winPaths.pipePath), false);
+  assert.equal(hardenScript.includes('S-1-1-0'), false);
+  assert.equal(hardenScript.includes('S-1-5-11'), false);
+  assert.equal(hardenScript.includes('S-1-5-32-545'), false);
+  assert.ok(hardenScript.includes('CreateFileW'));
+  assert.ok(hardenScript.includes('SetSecurityInfo'));
+  assert.ok(hardenScript.includes('CloseHandle'));
+  assert.ok(hardenScript.includes('DiscretionaryAcl'));
+  assert.ok(hardenScript.includes('2147483652')); // DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION (0x80000004)
+  assert.ok(hardenScript.includes('0x00060000')); // READ_CONTROL | WRITE_DAC
+  assert.ok(hardenScript.includes('ConvertTo-Json'));
+  assert.equal((hardenScript.match(/\{/g) || []).length, (hardenScript.match(/\}/g) || []).length);
+  assert.equal((hardenScript.match(/\(/g) || []).length, (hardenScript.match(/\)/g) || []).length);
+  assert.equal((hardenScript.match(/\[/g) || []).length, (hardenScript.match(/\]/g) || []).length);
+  assert.equal(/\{;|;\s*\}/.test(hardenScript), false);
+
+  const hardenStrictCmd = buildWindowsPipeHardenCommand(winPaths.pipePath, {
+    env: { SystemRoot: 'C:\\Windows' },
+    allowSystemSid: false,
+    allowAdministratorsSid: false,
+  });
+  assert.equal(hardenStrictCmd.options.env.KB_PIPE_ALLOW_SYSTEM, '0');
+  assert.equal(hardenStrictCmd.options.env.KB_PIPE_ALLOW_ADMINS, '0');
+
+  if (process.platform !== 'win32') {
+    assert.throws(
+      () => hardenWindowsPipeAcl(winPaths.pipePath, { platform: 'win32' }),
+      (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_UNVERIFIABLE'
+    );
+  }
+  for (const badResult of [false, null, undefined, { ok: false, reason: 'Access denied' }]) {
+    assert.throws(
+      () =>
+        hardenWindowsPipeAcl(winPaths.pipePath, {
+          platform: 'win32',
+          aclHardener: () => badResult,
+        }),
+      (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_INVALID'
+    );
+  }
+  assert.throws(
+    () =>
+      hardenWindowsPipeAcl(winPaths.pipePath, {
+        platform: 'win32',
+        allowSystemSid: 'yes',
+        aclHardener: () => ({ ok: true }),
+      }),
+    (err) => isDaemonSecurityError(err) && err.code === 'KB_DAEMON_PIPE_ACL_INVALID'
+  );
+  const hardenedOk = hardenWindowsPipeAcl(winPaths.pipePath, {
+    platform: 'win32',
+    aclHardener: () => ({
+      ok: true,
+      currentSid: mySid,
+      isElevatedAdmin: false,
+      allowedSids: [mySid, 'S-1-5-18'],
+    }),
+  });
+  assert.equal(hardenedOk.ok, true);
+  assert.deepEqual(hardenedOk.allowedSids, [mySid, 'S-1-5-18']);
 });
 
 test('SEC-P1-04: 32-byte timingSafeEqual token auth, token file permissions/symlink checks, and method allowlist', async () => {
