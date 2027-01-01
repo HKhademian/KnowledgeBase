@@ -10,6 +10,7 @@ import {
   toolsForProfile,
 } from './tools.mjs';
 import { resolveToolProfile } from './runtime.mjs';
+import { projectRomEndpoints } from '../rom/endpoint.mjs';
 
 export const MAX_FRAME_BYTES = 1024 * 1024;
 export const MAX_BUFFER_BYTES = MAX_FRAME_BYTES * 4;
@@ -385,9 +386,19 @@ export function createRequestHandler(opts = {}) {
     if (method === 'prompts/list') return resultResponse(id, { prompts: [] });
     if (method === 'resources/templates/list') return resultResponse(id, { resourceTemplates: [] });
     if (method === KB_BATTERIES_METHOD) {
-      return resultResponse(id, {
-        batteries: dispatcher.listBatteries(isPlainObject(params) ? params : {}),
-      });
+      const rawBatteries = dispatcher.listBatteries(isPlainObject(params) ? params : {});
+      const batteries = Array.isArray(rawBatteries)
+        ? rawBatteries.map((b) => ({
+            battery: b.battery,
+            enabled: b.enabled === true,
+            profiles: Array.isArray(b.profiles) ? b.profiles : [],
+            endpoints: projectRomEndpoints(b.endpoints ?? []),
+            sources: Array.isArray(b.sources) ? b.sources : [],
+            ...(typeof b.romId === 'string' ? { romId: b.romId } : {}),
+            ...(b.rom ? { rom: b.rom } : {}),
+          }))
+        : [];
+      return resultResponse(id, { batteries });
     }
     if (isNotification) return null;
     throw new JsonRpcError(`Method not found: ${method}`, JSONRPC_ERROR_CODES.METHOD_NOT_FOUND);

@@ -61,6 +61,8 @@ import { buildPackIndexes } from '../pack/indexer.mjs';
 import { verifyLinks } from '../pack/links.mjs';
 import { pruneOrphanMirrors } from '../security/mirror-guard.mjs';
 import { buildEnvelopeMeta, envelopeMetaOf, approxTokens } from '../mcp/tools.mjs';
+import { discoverRomManifest, loadRomManifest } from '../rom/manifest.mjs';
+import { readRomRegistry, runRom } from '../rom/run.mjs';
 
 export const USAGE_EXIT = 2;
 export const ERROR_EXIT = 1;
@@ -146,6 +148,7 @@ Commands:
   daemon status [--instance <name>] [--json]
   daemon stop [--instance <name> | --all] [--force]
   daemon unlock <authRef> [--stdin] | daemon lock [--ref <authRef>]
+  rom list [--json] | rom validate <dir> [--json] | rom run <romId> [-- <args...>]
   mcp [--instance <name>] [--structured-json]
       Run the local stdio MCP server (JSON-RPC on stdout, diagnostics on stderr).
 
@@ -2081,8 +2084,23 @@ async function cmdCatalogValidate(ctx, argv) {
       currentInstance: ctx.instance,
     });
   }
-  const ok = res.ok && (links === null || links.ok);
-  const out = links === null ? res : { ...res, ok, links: { ok: links.ok, counts: links.counts, results: links.results, diagnostics: links.diagnostics } };
+  let rom = null;
+  const romFile = path.join(catalogDir, 'rom.jsonl');
+  if (fs.existsSync(romFile)) {
+    try {
+      const loaded = loadRomManifest(catalogDir);
+      rom = { ok: true, romId: loaded.manifest.romId, packId: loaded.manifest.packId, byteLength: loaded.byteLength };
+    } catch (err) {
+      rom = { ok: false, code: err?.code ?? 'KB_ROM_MANIFEST_INVALID', message: String(err?.message ?? err) };
+    }
+  }
+  const ok = res.ok && (links === null || links.ok) && (rom === null || rom.ok);
+  const out = {
+    ...res,
+    ok,
+    ...(links !== null ? { links: { ok: links.ok, counts: links.counts, results: links.results, diagnostics: links.diagnostics } } : {}),
+    ...(rom !== null ? { rom } : {}),
+  };
   if (ctx.json) ctx.printJson(out);
   else if (!ctx.quiet) {
     ctx.print(`catalog validate ${res.catalogId}: ${ok ? 'OK' : `FAILED (${res.findings.length} finding(s))`}`);
@@ -2090,6 +2108,9 @@ async function cmdCatalogValidate(ctx, argv) {
     if (links) {
       const c = links.counts;
       ctx.print(`  links: resolved=${c.resolved} tombstoned=${c.tombstoned} unmounted=${c.unmounted} dangling=${c.dangling} unresolvable=${c.unresolvable}`);
+    }
+    if (rom) {
+      ctx.print(rom.ok ? `  rom: ${rom.romId} (${rom.byteLength} B)` : `  rom: FAILED [${rom.code}] ${rom.message}`);
     }
   }
   return ok ? 0 : ERROR_EXIT;
@@ -2264,6 +2285,93 @@ async function cmdStats(ctx, argv) {
   return 0;
 }
 
+async function cmdRomList(ctx, argv) {
+  parseSubArgs(ctx, {}, argv);
+  const registered = readRomRegistry({ home: ctx.kbHome, env: ctx.env });
+  const discovered = [];
+  for (const src of readSources(ctx.homeOpts)) {
+    if (src.transport !== 'static-fs' || typeof src.uri !== 'string') continue;
+    try {
+      const loaded = discoverRomManifest(src.uri);
+      if (loaded && loaded.manifest) {
+        discovered.push({
+          sourceId: src.id,
+          romId: loaded.manifest.romId,
+          packId: loaded.manifest.packId,
+          version: loaded.manifest.version,
+          maxTrust: loaded.manifest.maxTrust,
+          secretPlane: loaded.manifest.secretPlane === true,
+          publicExportPolicy: loaded.manifest.publicExportPolicy ?? 'allow',
+        });
+      }
+    } catch {
+      // Skip invalid or inaccessible sibling rom.jsonl during list
+    }
+  }
+  const payload = { kbHome: ctx.kbHome, registered, discovered };
+  if (ctx.json) {
+    ctx.printJson(payload);
+  } else if (!ctx.quiet) {
+    ctx.print(`registered roms: ${registered.length}; discovered rom packs: ${discovered.length}`);
+    for (const item of registered) {
+      ctx.print(`  ${item.romId}  ${item.enabled ? 'enabled' : 'disabled'}  ${item.binary}`);
+    }
+    for (const item of discovered) {
+      ctx.print(`  pack ${item.romId}  packId=${item.packId}  maxTrust=${item.maxTrust}  source=${item.sourceId}`);
+    }
+  }
+  return 0;
+}
+
+async function cmdRomValidate(ctx, argv) {
+  const args = parseSubArgs(ctx, { positional: ['dir'], minPositional: 1 }, argv);
+  const loaded = loadRomManifest(path.resolve(args.dir));
+  const payload = {
+    ok: true,
+    path: loaded.path,
+    romId: loaded.manifest.romId,
+    packId: loaded.manifest.packId,
+    byteLength: loaded.byteLength,
+    manifest: loaded.manifest,
+  };
+  if (ctx.json) ctx.printJson(payload);
+  else if (!ctx.quiet) {
+    ctx.print(`rom validate ${payload.romId}: OK (${payload.byteLength} B)`);
+  }
+  return 0;
+}
+
+async function cmdRomRun(ctx, argv) {
+  const sepIdx = argv.indexOf('--');
+  const head = sepIdx === -1 ? argv : argv.slice(0, sepIdx);
+  const tail = sepIdx === -1 ? [] : argv.slice(sepIdx + 1);
+  const args = parseSubArgs(
+    ctx,
+    { positional: ['romId'], minPositional: 1, allowExtraPositional: true },
+    head
+  );
+  const extraArgs = [...args._.slice(1), ...tail];
+  const res = await runRom(args.romId, extraArgs, {
+    home: ctx.kbHome,
+    env: ctx.env,
+  });
+  if (ctx.json) {
+    ctx.printJson(res);
+  } else {
+    if (res.stdout) ctx.stdout.write(res.stdout);
+    if (res.stderr) ctx.stderr.write(res.stderr);
+  }
+  return res.exitCode;
+}
+
+async function cmdRom(ctx, argv) {
+  const sub = argv[0];
+  if (sub === 'list') return await cmdRomList(ctx, argv.slice(1));
+  if (sub === 'validate') return await cmdRomValidate(ctx, argv.slice(1));
+  if (sub === 'run') return await cmdRomRun(ctx, argv.slice(1));
+  throw new UsageError('Usage: kb rom list [--json] | kb rom validate <dir> [--json] | kb rom run <romId> [-- <args...>]');
+}
+
 async function cmdMcp(ctx, argv = []) {
   const args = parseSubArgs(ctx, { boolean: ['structured-json'] }, argv);
   const structuredJson =
@@ -2422,6 +2530,8 @@ export async function runCli(argv, opts = {}) {
         return await cmdInstance(ctx, commandArgv);
       case 'daemon':
         return await cmdDaemon(ctx, commandArgv);
+      case 'rom':
+        return await cmdRom(ctx, commandArgv);
       case 'mcp':
         return await cmdMcp(ctx, commandArgv);
       case 'help':

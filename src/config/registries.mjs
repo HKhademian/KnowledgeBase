@@ -11,6 +11,7 @@ import {
 } from '../core/constants.mjs';
 import { parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { assertValidSchema, validateSchema } from '../core/schemas.mjs';
+import { discoverRomManifest } from '../rom/manifest.mjs';
 
 const FORBIDDEN_SECRET_KEYS = new Set([
   'token',
@@ -795,7 +796,8 @@ function validateEndpointRecord(record) {
       cause: err,
     });
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+  const allowStdioScheme = record.transport === 'stdio' && parsed.protocol === 'stdio:';
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && !allowStdioScheme) {
     throw new RegistryError(
       `endpoint.url scheme '${parsed.protocol}' is prohibited; expected https: or http:`,
       { code: 'KB_REGISTRY_INVALID_URI' }
@@ -1129,6 +1131,20 @@ export function listBatteries(opts = {}) {
 
   const filteredSources = enabledOnly ? allSources.filter((src) => src.enabled) : allSources;
 
+  const romManifestBySourceId = new Map();
+  for (const src of filteredSources) {
+    if (src.transport !== 'static-fs' || typeof src.uri !== 'string' || src.uri.length === 0) continue;
+    try {
+      // Discover optional sibling rom.jsonl alongside static-fs pack sources.
+      const discovered = discoverRomManifest(src.uri);
+      if (discovered && discovered.manifest) {
+        romManifestBySourceId.set(src.id, discovered.manifest);
+      }
+    } catch {
+      // Unreadable or invalid sibling rom.jsonl is skipped in passive discovery.
+    }
+  }
+
   const groups = new Map();
   for (const ep of filteredEndpoints) {
     if (!groups.has(ep.battery)) {
@@ -1138,20 +1154,32 @@ export function listBatteries(opts = {}) {
   }
 
   // When not filtering by endpoint profile, also include sources tagged with "battery:<name>"
-  // unless that battery already has registered endpoints that were filtered out by enabledOnly.
+  // or carrying a sibling rom.jsonl manifest, unless that battery already has registered
+  // endpoints that were filtered out by enabledOnly.
   if (!profileFilter) {
     const endpointBatteries = new Set(allEndpoints.map((ep) => ep.battery));
     for (const src of filteredSources) {
-      if (!Array.isArray(src.tags)) continue;
-      for (const tag of src.tags) {
-        if (tag.startsWith('battery:') && tag.length > 'battery:'.length) {
-          const batteryName = tag.slice('battery:'.length);
-          if (enabledOnly && endpointBatteries.has(batteryName) && !groups.has(batteryName)) {
-            continue;
+      if (Array.isArray(src.tags)) {
+        for (const tag of src.tags) {
+          if (tag.startsWith('battery:') && tag.length > 'battery:'.length) {
+            const batteryName = tag.slice('battery:'.length);
+            if (enabledOnly && endpointBatteries.has(batteryName) && !groups.has(batteryName)) {
+              continue;
+            }
+            if (!groups.has(batteryName)) {
+              groups.set(batteryName, []);
+            }
           }
-          if (!groups.has(batteryName)) {
-            groups.set(batteryName, []);
-          }
+        }
+      }
+      const romManifest = romManifestBySourceId.get(src.id);
+      if (romManifest && typeof romManifest.romId === 'string') {
+        const batteryName = romManifest.romId;
+        if (enabledOnly && endpointBatteries.has(batteryName) && !groups.has(batteryName)) {
+          continue;
+        }
+        if (!groups.has(batteryName)) {
+          groups.set(batteryName, []);
         }
       }
     }
@@ -1161,17 +1189,25 @@ export function listBatteries(opts = {}) {
 
   return batteryNames.map((batteryName) => {
     const endpoints = groups.get(batteryName);
-    const matchingSources = filteredSources.filter(
-      (src) =>
+    const matchingSources = filteredSources.filter((src) => {
+      const romManifest = romManifestBySourceId.get(src.id);
+      if (romManifest && romManifest.romId === batteryName) return true;
+      return (
         Array.isArray(src.tags) &&
         (src.tags.includes(batteryName) || src.tags.includes(`battery:${batteryName}`))
-    );
+      );
+    });
     const profiles = [...new Set(endpoints.map((ep) => ep.profile))].sort((a, b) =>
       a < b ? -1 : a > b ? 1 : 0
     );
     const enabled =
       endpoints.some((ep) => ep.enabled) ||
       (endpoints.length === 0 && matchingSources.some((src) => src.enabled));
+    const discoveredRom = matchingSources
+      .map((src) => romManifestBySourceId.get(src.id))
+      .find((m) => m !== undefined);
+    const endpointRomId = endpoints.find((ep) => typeof ep.romId === 'string')?.romId;
+    const romId = discoveredRom?.romId ?? endpointRomId ?? null;
 
     return {
       battery: batteryName,
@@ -1179,6 +1215,20 @@ export function listBatteries(opts = {}) {
       profiles,
       endpoints,
       sources: matchingSources,
+      ...(romId !== null ? { romId } : {}),
+      ...(discoveredRom
+        ? {
+            rom: {
+              romId: discoveredRom.romId,
+              packId: discoveredRom.packId,
+              version: discoveredRom.version,
+              maxTrust: discoveredRom.maxTrust,
+              ...(discoveredRom.mcpToolPrefix ? { mcpToolPrefix: discoveredRom.mcpToolPrefix } : {}),
+              secretPlane: discoveredRom.secretPlane === true,
+              publicExportPolicy: discoveredRom.publicExportPolicy ?? 'allow',
+            },
+          }
+        : {}),
     };
   });
 }

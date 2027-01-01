@@ -186,6 +186,8 @@ export const BACKEND_TRANSPORT_MAP = Object.freeze(
 );
 
 const PACK_ID_PATTERN = '^[a-z0-9][a-z0-9._-]*$';
+const ROM_ID_PATTERN = '^[a-z0-9][a-z0-9_-]{0,63}$';
+const ROM_TOOL_PREFIX_PATTERN = '^[a-z0-9][a-z0-9_-]{0,63}_$';
 const INSTANCE_SLUG_PATTERN = '^[a-z0-9][a-z0-9_-]{0,31}$';
 const IDLE_TIMEOUT_PATTERN = '^(?:0|never|\\d+(?:ms|s|m|h))$';
 const ENTRY_ID_PATTERN = '^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)+$';
@@ -452,6 +454,81 @@ export const CATALOG_SCHEMA = Object.freeze({
   }),
 });
 
+export const ENDPOINT_TRANSPORTS = Object.freeze([
+  'stdio',
+  'streamable-http',
+  'http-sse',
+  'unix-socket',
+]);
+
+export const ROM_PUBLIC_EXPORT_POLICIES = Object.freeze([
+  'allow',
+  'strip',
+  'exclude',
+]);
+
+export const ROM_MANIFEST_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/rom',
+  type: 'object',
+  additionalProperties: false,
+  required: ['schemaVersion', 'romId', 'packId', 'version', 'maxTrust'],
+  properties: Object.freeze({
+    schemaVersion: Object.freeze({ type: 'integer', const: 1 }),
+    romId: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      pattern: ROM_ID_PATTERN,
+    }),
+    packId: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: PACK_ID_PATTERN,
+    }),
+    version: Object.freeze({ type: 'string', minLength: 1, maxLength: 64 }),
+    maxTrust: Object.freeze({ type: 'string', enum: TRUST_NAMES }),
+    title: Object.freeze({ type: 'string', minLength: 1, maxLength: TITLE_MAX_LENGTH }),
+    mcpToolPrefix: Object.freeze({
+      type: 'string',
+      minLength: 2,
+      maxLength: 65,
+      pattern: ROM_TOOL_PREFIX_PATTERN,
+    }),
+    secretPlane: Object.freeze({ type: 'boolean' }),
+    publicExportPolicy: Object.freeze({
+      type: 'string',
+      enum: ROM_PUBLIC_EXPORT_POLICIES,
+    }),
+    usesLoopbackTcp: Object.freeze({ type: 'boolean' }),
+    romDataDir: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^rom-data(?:/[a-z0-9][a-z0-9._-]*)*$',
+      format: 'relative-path',
+    }),
+    binary: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 256,
+      pattern: '^[a-z0-9][a-z0-9._-]*$',
+    }),
+    capabilities: Object.freeze({
+      type: 'array',
+      maxItems: 32,
+      uniqueItems: true,
+      items: Object.freeze({
+        type: 'string',
+        minLength: 1,
+        maxLength: 64,
+        pattern: '^[a-z0-9][a-z0-9._:-]*$',
+      }),
+    }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+  }),
+});
+
 export const ENDPOINT_SCHEMA = Object.freeze({
   $id: 'kb://schemas/endpoint',
   type: 'object',
@@ -463,6 +540,19 @@ export const ENDPOINT_SCHEMA = Object.freeze({
     battery: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
     profile: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
     enabled: Object.freeze({ type: 'boolean' }),
+    romId: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      pattern: ROM_ID_PATTERN,
+    }),
+    transport: Object.freeze({ type: 'string', enum: ENDPOINT_TRANSPORTS }),
+    mcpToolPrefix: Object.freeze({
+      type: 'string',
+      minLength: 2,
+      maxLength: 65,
+      pattern: ROM_TOOL_PREFIX_PATTERN,
+    }),
     authRef: NULLABLE_REF_SCHEMA,
     timeoutMs: Object.freeze({ type: 'integer', minimum: 100, maximum: 300_000 }),
   }),
@@ -720,6 +810,7 @@ export const SCHEMAS = Object.freeze({
   source: SOURCE_SCHEMA,
   toolSurface: TOOL_SURFACE_SCHEMA,
   endpoint: ENDPOINT_SCHEMA,
+  rom: ROM_MANIFEST_SCHEMA,
 });
 
 export class ValidationError extends Error {
@@ -1012,6 +1103,21 @@ function validateNode(schema, value, pointer, errors, ctx = { persisted: false }
       });
     }
 
+    if (schema.$id === 'kb://schemas/rom') {
+      if (value.secretPlane === true && value.publicExportPolicy !== 'exclude') {
+        errors.push({
+          path: `${pointer}.publicExportPolicy`,
+          message: "must be 'exclude' when secretPlane is true",
+        });
+      }
+      if (typeof value.mcpToolPrefix === 'string' && value.mcpToolPrefix.startsWith('kb_')) {
+        errors.push({
+          path: `${pointer}.mcpToolPrefix`,
+          message: "must not use reserved core prefix 'kb_'",
+        });
+      }
+    }
+
     // Semantic guard for source schema: transport must belong to backend family
     if (
       schema.$id === 'kb://schemas/source' &&
@@ -1038,6 +1144,9 @@ function validateNode(schema, value, pointer, errors, ctx = { persisted: false }
 
 function resolveSchema(schemaNameOrObj) {
   if (typeof schemaNameOrObj === 'string') {
+    if (schemaNameOrObj === 'rom') {
+      return { name: 'rom', schema: ROM_MANIFEST_SCHEMA };
+    }
     if (Object.prototype.hasOwnProperty.call(SCHEMAS, schemaNameOrObj)) {
       return { name: schemaNameOrObj, schema: SCHEMAS[schemaNameOrObj] };
     }

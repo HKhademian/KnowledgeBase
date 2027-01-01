@@ -169,14 +169,33 @@ const VALID_SAMPLES = {
     battery: 'core',
     profile: 'default',
     enabled: true,
+    romId: 'recorder',
+    transport: 'streamable-http',
+    mcpToolPrefix: 'recorder_',
     authRef: 'keychain:kb-primary',
     timeoutMs: 2500,
   },
+  rom: {
+    schemaVersion: 1,
+    romId: 'recorder',
+    packId: 'recorder-pack',
+    version: '1.0.0',
+    maxTrust: 'project',
+    title: 'Recorder Battery',
+    mcpToolPrefix: 'recorder_',
+    secretPlane: false,
+    publicExportPolicy: 'allow',
+    usesLoopbackTcp: false,
+    romDataDir: 'rom-data',
+    binary: 'kb-rom-recorder',
+    capabilities: ['capture', 'provenance'],
+    updatedAt: VALID_ISO,
+  },
 };
 
-test('TC-P1-01: all 13 canonical schemas enforce additionalProperties: false and strict types', () => {
+test('TC-P1-01: all 14 canonical schemas enforce additionalProperties: false and strict types', () => {
   const names = Object.keys(SCHEMAS);
-  assert.equal(names.length, 13);
+  assert.equal(names.length, 14);
   assert.deepEqual(TRUST_TIERS, { official: 4, team: 3, project: 2, personal: 1, local: 0 });
   assert.deepEqual(TRUST_NAMES, ['local', 'personal', 'project', 'team', 'official']);
   assert.deepEqual(BACKEND_FAMILIES, ['static', 'dynamic', 'git']);

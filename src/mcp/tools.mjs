@@ -58,6 +58,11 @@ import { assertMirrorDeletable, removeMirrorSafely, resolveMirrorPath } from '..
 import { extractOrigin } from '../security/ssrf-guard.mjs';
 import { TokenWall, TokenWallError, runGuardedMutation } from './token-wall.mjs';
 import {
+  CORE_TOOLS_MAX,
+  TOOLS_LIST_MAX_BYTES,
+  assertCoreToolBudget,
+} from '../rom/endpoint.mjs';
+import {
   assertPathInsideWorkspace,
   canonicalizeWorkspaceRoot,
   createDriverFactory,
@@ -69,7 +74,8 @@ import {
   validateLocalDirectory,
 } from './runtime.mjs';
 
-export const CORE_TOOL_COUNT = 14;
+export { CORE_TOOLS_MAX, TOOLS_LIST_MAX_BYTES, assertCoreToolBudget };
+export const CORE_TOOL_COUNT = CORE_TOOLS_MAX;
 export const KB_READ_DEFAULT_MAX_BYTES = 8_192;
 export const KB_READ_MAX_BYTES = 16_384;
 export const KB_READ_OUTLINE_MAX_BYTES = 2_048;
@@ -393,11 +399,17 @@ export const TOOL_SURFACES = Object.freeze(Object.fromEntries(TOOL_SURFACE_MAP.e
 export const CORE_TOOL_NAMES = Object.freeze(CORE_MCP_TOOLS.map((t) => t.name));
 const TOOL_BY_NAME = new Map(CORE_MCP_TOOLS.map((t) => [t.name, t]));
 
+assertCoreToolBudget(CORE_MCP_TOOLS);
+
 export function toolsForProfile(profile = 'read-only', tools = CORE_MCP_TOOLS) {
-  if (profile === 'write') return tools;
-  return Object.freeze(
-    tools.filter((tool) => TOOL_SURFACE_MAP.get(tool.name)?.access === 'read')
-  );
+  const selected =
+    profile === 'write'
+      ? tools
+      : Object.freeze(
+          tools.filter((tool) => TOOL_SURFACE_MAP.get(tool.name)?.access === 'read')
+        );
+  assertCoreToolBudget(selected);
+  return selected;
 }
 
 const LEAN_ENTRY_KEYS = Object.freeze([
