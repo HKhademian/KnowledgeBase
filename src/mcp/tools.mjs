@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serializeLine1Header } from '../core/header.mjs';
-import { serializeJsonl } from '../core/jsonl.mjs';
+import { serializeJsonObject } from '../core/json.mjs';
 import {
   BACKEND_TRANSPORT_MAP,
   PHRASES_MAX_ITEMS,
@@ -542,7 +542,7 @@ export async function seedSkeletonPack(bareDir, { packId, title }) {
       entryCount: 0,
       updatedAt: new Date().toISOString(),
     };
-    fs.writeFileSync(path.join(workDir, 'pack.jsonl'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
+    fs.writeFileSync(path.join(workDir, 'pack.json'), serializeJsonObject(manifest, { schema: 'pack' }), 'utf8');
     buildPackIndexes(workDir, { write: true });
     await runHardenedGit(['add', '--all'], gitOpts);
     await runHardenedGit(['commit'], {

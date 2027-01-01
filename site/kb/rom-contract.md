@@ -1,14 +1,23 @@
-<!-- kb: {"id":"kb-public/rom-contract","title":"ROM Cartridge Contract","category":"architecture","tags":["rom","extensibility","plugins"],"phrases":["rom jsonl","extension package"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-public/overview"}]} -->
+<!-- kb: {"id":"kb-public/rom-contract","title":"ROM Cartridge Contract","category":"architecture","tags":["rom","extensibility","plugins"],"phrases":["rom json","extension package"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-public/overview"}]} -->
 # ROM Cartridge Contract
 
 Domain-specific workflows, parsers, and integrations ship as separate **ROM packages** instead of being built into the core `kb` tool.
 
-## Sibling `rom.jsonl` Manifest
+## Sibling `rom.json` Manifest
 
-A ROM package sits alongside its KB content and includes a single-line `rom.jsonl` manifest (`schemaVersion: 1`):
+A ROM package sits alongside its KB content and includes a UTF-8 LF `rom.json` manifest (`schemaVersion: 1`, formatted with 2-space indentation and capped at 4,096 bytes):
 
 ```json
-{"schemaVersion":1,"romId":"example","packId":"example-pack","version":"1.0.0","maxTrust":"project","mcpToolPrefix":"example_","publicExportPolicy":"strip","usesLoopbackTcp":false}
+{
+  "schemaVersion": 1,
+  "romId": "example",
+  "packId": "example-pack",
+  "version": "1.0.0",
+  "maxTrust": "project",
+  "mcpToolPrefix": "example_",
+  "publicExportPolicy": "strip",
+  "usesLoopbackTcp": false
+}
 ```
 
 Important fields:

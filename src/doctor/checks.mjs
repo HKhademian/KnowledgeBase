@@ -56,10 +56,10 @@ const REQUIRED_HARDENED_GIT_FLAGS = Object.freeze([
 ]);
 
 const PROHIBITED_MERGE_UNION_FILES = Object.freeze([
-  'pack.jsonl',
+  'pack.json',
   'repos.jsonl',
   'tombstones.jsonl',
-  'catalog.jsonl',
+  'catalog.json',
   'sources.jsonl',
   'endpoints.jsonl',
   'index/*.jsonl',
@@ -615,8 +615,8 @@ export async function checkDoc03GitattributesHygiene(opts = {}) {
           id,
           name,
           'fail',
-          `Prohibited merge=union rule detected for JSONL manifest pattern '${pattern}'`,
-          'Remove merge=union from JSONL manifests in .gitattributes'
+          `Prohibited merge=union rule detected for JSON/JSONL manifest pattern '${pattern}'`,
+          'Remove merge=union from JSON and JSONL manifests in .gitattributes'
         );
       }
     }
@@ -977,7 +977,7 @@ export async function checkDoc06CaTrust(opts = {}) {
   }
 }
 
-// DOC-07: per-instance sources/endpoints/daemon.config.jsonl & bindings.jsonl lstat + schema
+// DOC-07: per-instance sources/endpoints/daemon.config.json & bindings.jsonl lstat + schema
 // validation (including skip + WARN for nonexistent bound directories).
 export async function checkDoc07RegistrySchemas(opts = {}) {
   const id = 'DOC-07';
@@ -1073,7 +1073,7 @@ export async function checkDoc07RegistrySchemas(opts = {}) {
       sourceCount += sources.length;
       endpointCount += endpoints.length;
 
-      // Per-instance daemon.config.jsonl lstat hardening + schema validation.
+      // Per-instance daemon.config.json lstat hardening + schema validation.
       const configPath = instanceInfo.configFile;
       let configStat = null;
       try {
@@ -1087,8 +1087,8 @@ export async function checkDoc07RegistrySchemas(opts = {}) {
             id,
             name,
             'fail',
-            `daemon.config.jsonl (${instance}) must be a regular file, not a symlink`,
-            'Remove the daemon.config.jsonl symlink and recreate a 0600 regular JSONL file'
+            `daemon.config.json (${instance}) must be a regular file, not a symlink`,
+            'Remove the daemon.config.json symlink and recreate a 0600 regular JSON file'
           );
         }
         if (platform !== 'win32') {
@@ -1097,8 +1097,8 @@ export async function checkDoc07RegistrySchemas(opts = {}) {
               id,
               name,
               'fail',
-              `daemon.config.jsonl (${instance}) UID mismatch`,
-              'Restore ownership of daemon.config.jsonl to the current user'
+              `daemon.config.json (${instance}) UID mismatch`,
+              'Restore ownership of daemon.config.json to the current user'
             );
           }
           const perms = configStat.mode & 0o777;
@@ -1107,8 +1107,8 @@ export async function checkDoc07RegistrySchemas(opts = {}) {
               id,
               name,
               'fail',
-              `daemon.config.jsonl permissions ${perms.toString(8).padStart(4, '0')} must be 0600`,
-              'Run chmod 0600 on daemon.config.jsonl'
+              `daemon.config.json permissions ${perms.toString(8).padStart(4, '0')} must be 0600`,
+              'Run chmod 0600 on daemon.config.json'
             );
           }
         }
@@ -1576,7 +1576,7 @@ export async function checkDoc08DaemonIpc(opts = {}) {
       name,
       'fail',
       `daemon TTL/config lstat validation failed: ${err.message}`,
-      'Ensure daemon.config.jsonl and daemon.json are 0600 current-user non-symlink JSONL files'
+      'Ensure daemon.config.json and daemon.json are 0600 current-user non-symlink JSON files'
     );
   }
 

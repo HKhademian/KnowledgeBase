@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { canonicalizeKbHome, resolveKbHome } from '../core/constants.mjs';
-import { assertUtf8LfNoBom, parseJsonl } from '../core/jsonl.mjs';
+import { parseJsonObject } from '../core/json.mjs';
 import {
   BACKEND_TRANSPORT_MAP,
   BOOTSTRAP_MANIFEST_SCHEMA,
@@ -226,35 +226,18 @@ export function assertBootstrapPathAllowed(candidatePath, opts = {}) {
 export function parseBootstrapManifest(rawInput) {
   let manifest;
   if (Buffer.isBuffer(rawInput) || typeof rawInput === 'string') {
-    let text;
     try {
-      text = assertUtf8LfNoBom(rawInput);
+      manifest = parseJsonObject(rawInput);
     } catch (err) {
-      throw new BootstrapManifestError(`Invalid bootstrap manifest encoding: ${err.message}`, {
+      throw new BootstrapManifestError(`Malformed bootstrap.json: ${err.message}`, {
         code: 'KB_BOOTSTRAP_SCHEMA_INVALID',
         cause: err,
       });
     }
-    let rows;
-    try {
-      rows = parseJsonl(text);
-    } catch (err) {
-      throw new BootstrapManifestError(`Malformed bootstrap.jsonl: ${err.message}`, {
-        code: 'KB_BOOTSTRAP_SCHEMA_INVALID',
-        cause: err,
-      });
-    }
-    if (rows.length !== 1) {
-      throw new BootstrapManifestError(
-        `bootstrap.jsonl must contain exactly 1 manifest row (got ${rows.length})`,
-        { code: 'KB_BOOTSTRAP_SCHEMA_INVALID' }
-      );
-    }
-    manifest = rows[0];
   } else if (isPlainObject(rawInput)) {
     manifest = rawInput;
   } else {
-    throw new BootstrapManifestError('Bootstrap manifest must be a JSONL string, Buffer, or plain object', {
+    throw new BootstrapManifestError('Bootstrap manifest must be a JSON string, Buffer, or plain object', {
       code: 'KB_BOOTSTRAP_SCHEMA_INVALID',
     });
   }
@@ -439,10 +422,10 @@ export function readBootstrapManifestFromDir(packDir) {
       code: 'KB_BOOTSTRAP_PATH_NOT_ALLOWED',
     });
   }
-  const manifestPath = path.join(resolvedDir, 'bootstrap.jsonl');
+  const manifestPath = path.join(resolvedDir, 'bootstrap.json');
   const fileStat = fs.lstatSync(manifestPath);
   if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
-    throw new BootstrapManifestError('bootstrap.jsonl must be a regular file', {
+    throw new BootstrapManifestError('bootstrap.json must be a regular file', {
       code: 'KB_BOOTSTRAP_PATH_NOT_ALLOWED',
     });
   }

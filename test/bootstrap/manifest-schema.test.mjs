@@ -20,7 +20,7 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-describe('PA-053: bootstrap.jsonl strict schema and path allowlist', () => {
+describe('PA-053: bootstrap.json strict schema and path allowlist', () => {
   it('exports strict BOOTSTRAP_MANIFEST_SCHEMA with 3-op allowlist and TITLE_MAX_LENGTH bound', () => {
     assert.equal(BOOTSTRAP_MANIFEST_SCHEMA.additionalProperties, false);
     assert.equal(BOOTSTRAP_MANIFEST_SCHEMA.properties.title.maxLength, TITLE_MAX_LENGTH);

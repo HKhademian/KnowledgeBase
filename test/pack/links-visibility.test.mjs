@@ -134,7 +134,7 @@ describe('PA-058: --public-only redaction, cross-instance safety, and check-link
     const packDir = makeTempDir('kb-vis-pack-');
     try {
       fs.writeFileSync(
-        path.join(packDir, 'pack.jsonl'),
+        path.join(packDir, 'pack.json'),
         `${JSON.stringify({
           schemaVersion: 1,
           packId: 'vis',
@@ -226,7 +226,7 @@ describe('PA-058: --public-only redaction, cross-instance safety, and check-link
     const dir = makeTempDir('kb-check-links-');
     try {
       fs.writeFileSync(
-        path.join(dir, 'pack.jsonl'),
+        path.join(dir, 'pack.json'),
         `${JSON.stringify({
           schemaVersion: 1,
           packId: 'ci-pack',
@@ -361,7 +361,7 @@ describe('PA-058: --public-only redaction, cross-instance safety, and check-link
     const packDir = makeTempDir('kb-lint-inst-pack-');
     try {
       fs.writeFileSync(
-        path.join(packDir, 'pack.jsonl'),
+        path.join(packDir, 'pack.json'),
         `${JSON.stringify({
           schemaVersion: 1,
           packId: 'inst-pack',

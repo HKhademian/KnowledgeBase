@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "packId": "kb-public",
+  "title": "KnowledgeBase Public Documentation",
+  "version": "0.1.0",
+  "trust": "official",
+  "entryCount": 9,
+  "updatedAt": "2027-01-01T00:00:00Z",
+  "license": "LicenseRef-Proprietary"
+}

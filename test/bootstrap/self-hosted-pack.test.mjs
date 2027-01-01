@@ -88,7 +88,7 @@ describe('PA-054: Self-hosted docs pack & PACK_INSTRUCTION_IDS', () => {
 
     try {
       fs.writeFileSync(
-        path.join(incompletePack, 'pack.jsonl'),
+        path.join(incompletePack, 'pack.json'),
         `${JSON.stringify({
           schemaVersion: 1,
           packId: 'kb-docs',

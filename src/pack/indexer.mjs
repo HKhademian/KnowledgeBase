@@ -4,6 +4,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 import { readEntryDocument } from '../core/header.mjs';
+import { parseJsonObject } from '../core/json.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { REPO_EDGE_SCHEMA, TOMBSTONE_SCHEMA } from '../core/schemas.mjs';
 import { computeSummaryRange } from './byte-range.mjs';
@@ -17,7 +18,7 @@ const TOMBSTONE_KEY_ORDER = Object.freeze(Object.keys(TOMBSTONE_SCHEMA.propertie
 
 const ROOT_REPOS_MANIFEST = 'repos.jsonl';
 const ROOT_TOMBSTONES_MANIFEST = 'tombstones.jsonl';
-const ROOT_PACK_MANIFEST = 'pack.jsonl';
+const ROOT_PACK_MANIFEST = 'pack.json';
 
 export class PackIndexError extends Error {
   constructor(message, { code = 'KB_PACK_INDEX_ERROR', cause = undefined } = {}) {
@@ -594,15 +595,16 @@ export function buildPackIndexes(packDir, opts = {}) {
   assertSafeRegularFile(packManifestPath, ROOT_PACK_MANIFEST, canonicalRoot, fsImpl);
 
   const packBuf = fsImpl.readFileSync(packManifestPath);
-  const packRows = parseJsonl(packBuf, { schema: 'pack' });
-  if (packRows.length !== 1) {
+  let packManifest;
+  try {
+    packManifest = parseJsonObject(packBuf, { schema: 'pack' });
+  } catch (err) {
+    if (err?.code === 'KB_VALIDATION_ERROR') throw err;
     throw new PackIndexError(
-      `${ROOT_PACK_MANIFEST} must contain exactly 1 manifest record (got ${packRows.length})`,
-      { code: 'KB_PACK_MANIFEST_INVALID' }
+      `${ROOT_PACK_MANIFEST} must contain a valid JSON object: ${err.message}`,
+      { code: 'KB_PACK_MANIFEST_INVALID', cause: err }
     );
   }
-
-  const packManifest = packRows[0];
   const packId = validatePackId(packManifest.packId);
   const packTrust = normalizeTrust(packManifest.trust);
 
@@ -785,7 +787,7 @@ export function buildPackIndexes(packDir, opts = {}) {
 
   if (opts.strictEntryCount === true && entries.length !== packManifest.entryCount) {
     throw new PackIndexError(
-      `pack.jsonl entryCount (${packManifest.entryCount}) does not match indexed Markdown files (${entries.length})`,
+      `pack.json entryCount (${packManifest.entryCount}) does not match indexed Markdown files (${entries.length})`,
       { code: 'KB_ENTRY_COUNT_MISMATCH' }
     );
   }

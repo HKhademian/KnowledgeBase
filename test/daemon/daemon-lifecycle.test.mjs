@@ -56,7 +56,7 @@ function createSamplePackOnDisk(baseDir, packId = 'alpha-docs') {
     entryCount: 2,
     updatedAt: '2026-12-30T10:00:00Z',
   };
-  fs.writeFileSync(path.join(packDir, 'pack.jsonl'), serializeJsonl([manifest]), 'utf8');
+  fs.writeFileSync(path.join(packDir, 'pack.json'), serializeJsonl([manifest]), 'utf8');
 
   const doc1 = serializeLine1Header(
     {

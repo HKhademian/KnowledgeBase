@@ -43,7 +43,7 @@ function writeManifest(packDir, entryCount, packId = 'prov-pack') {
     updatedAt: ISO_TS,
   };
   fs.writeFileSync(
-    path.join(packDir, 'pack.jsonl'),
+    path.join(packDir, 'pack.json'),
     serializeJsonl([manifest], { schema: 'pack' }),
     'utf8'
   );

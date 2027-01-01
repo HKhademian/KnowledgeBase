@@ -258,7 +258,7 @@ describe('PA-053: apply-manifest mandatory pre-apply Ed25519 gate and zero write
     fs.mkdirSync(workspaceDir, { recursive: true, mode: 0o755 });
     fs.mkdirSync(docsPackDir, { recursive: true, mode: 0o755 });
     fs.writeFileSync(path.join(workspaceDir, 'package.json'), '{"name":"keep"}\n', 'utf8');
-    fs.writeFileSync(path.join(docsPackDir, 'pack.jsonl'), '{"packId":"kb-docs"}\n', 'utf8');
+    fs.writeFileSync(path.join(docsPackDir, 'pack.json'), '{"packId":"kb-docs"}\n', 'utf8');
 
     // Intermediate symlink inside kbHome pointing to another real dir inside kbHome
     if (process.platform !== 'win32') {
@@ -298,7 +298,7 @@ describe('PA-053: apply-manifest mandatory pre-apply Ed25519 gate and zero write
       );
       assert.deepStrictEqual(snapshotTree(root), before);
 
-      // 2. write_harness_mcp_config targeting <docsPackDir>/pack.jsonl must fail even when docsPackDir is in allowedPackDirs
+      // 2. write_harness_mcp_config targeting <docsPackDir>/pack.json must fail even when docsPackDir is in allowedPackDirs
       await assert.rejects(
         () =>
           applyBootstrapManifest(
@@ -310,7 +310,7 @@ describe('PA-053: apply-manifest mandatory pre-apply Ed25519 gate and zero write
                 {
                   op: 'write_harness_mcp_config',
                   format: 'json-mcpServers',
-                  configPath: path.join(docsPackDir, 'pack.jsonl'),
+                  configPath: path.join(docsPackDir, 'pack.json'),
                 },
               ],
             },

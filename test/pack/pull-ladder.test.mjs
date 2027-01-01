@@ -147,7 +147,7 @@ test('PA-045/P1-2: kb_sources_list stays within 4,096 B with 12+ long-URI source
         entryCount: 0,
         updatedAt: '2026-12-30T10:00:00Z',
       };
-      fs.writeFileSync(path.join(dir, 'pack.jsonl'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
+      fs.writeFileSync(path.join(dir, 'pack.json'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
       rows.push({
         id: packId,
         backend: 'static',

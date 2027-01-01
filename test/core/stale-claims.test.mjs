@@ -57,7 +57,7 @@ function makeHeader(id, overrides = {}) {
 
 function writePackManifest(packDir, entryCount = 1, packId = 'claim-pack') {
   fs.writeFileSync(
-    path.join(packDir, 'pack.jsonl'),
+    path.join(packDir, 'pack.json'),
     serializeJsonl([
       {
         schemaVersion: 1,

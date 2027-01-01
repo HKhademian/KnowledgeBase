@@ -33,7 +33,7 @@ function makeValidPack(packDir, packId = 'safe-pack', trust = 'team', body = '# 
     entryCount: 1,
     updatedAt: '2026-12-30T10:00:00Z',
   };
-  fs.writeFileSync(path.join(packDir, 'pack.jsonl'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
+  fs.writeFileSync(path.join(packDir, 'pack.json'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
   fs.writeFileSync(
     path.join(packDir, 'entry.md'),
     serializeLine1Header(

@@ -138,7 +138,7 @@ test('PA-076: readHeaderSlice and readSummarySlice eliminate full-file reads on 
     );
 
     fs.writeFileSync(
-      path.join(packDir, 'pack.jsonl'),
+      path.join(packDir, 'pack.json'),
       serializeJsonl([
         {
           schemaVersion: 1,
@@ -255,7 +255,7 @@ test('PA-076: 7-row kb-docs fixture preserves entry-density (D1) on entries.json
     }
 
     fs.writeFileSync(
-      path.join(packDir, 'pack.jsonl'),
+      path.join(packDir, 'pack.json'),
       serializeJsonl([
         {
           schemaVersion: 1,
@@ -324,7 +324,7 @@ test('PA-076 / SEC-ROM-11: tampered body throws KB_ENTRY_DIGEST_MISMATCH across 
     const originalBody = '## Summary\n\nOriginal immutable content.\n';
     const originalDoc = serializeLine1Header(header, originalBody, { packId: 'tamper-pack' });
     fs.writeFileSync(
-      path.join(packDir, 'pack.jsonl'),
+      path.join(packDir, 'pack.json'),
       serializeJsonl([
         {
           schemaVersion: 1,
@@ -479,7 +479,7 @@ test('PA-076: rest-api-router serves HTTP 206 Content-Range and Accept-Ranges, c
       const packDir = path.join(root, 'static-pack');
       fs.mkdirSync(packDir, { recursive: true });
       fs.writeFileSync(
-        path.join(packDir, 'pack.jsonl'),
+        path.join(packDir, 'pack.json'),
         serializeJsonl([
           {
             schemaVersion: 1,

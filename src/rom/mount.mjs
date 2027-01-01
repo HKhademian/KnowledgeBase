@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseLine1Header } from '../core/header.mjs';
+import { parseJsonObject } from '../core/json.mjs';
 import { parseJsonl } from '../core/jsonl.mjs';
 import { TRUST_TIERS } from '../core/schemas.mjs';
 import { effectiveTrust } from '../pack/trust.mjs';
@@ -283,25 +284,19 @@ export function mountRom(packDir, opts = {}) {
     }
   }
 
-  const packFileCheck = assertNoSymlinkSegments(packReal, ['pack.jsonl']);
+  const packFileCheck = assertNoSymlinkSegments(packReal, ['pack.json']);
   if (!packFileCheck.exists || !packFileCheck.stat.isFile()) {
-    throw new RomMountError('ROM pack requires a sibling pack.jsonl regular file', {
+    throw new RomMountError('ROM pack requires a sibling pack.json regular file', {
       code: 'KB_ROM_MOUNT_ERROR',
     });
   }
-  const packRows = parseJsonl(fs.readFileSync(packFileCheck.real), { schema: 'pack' });
-  if (packRows.length !== 1) {
-    throw new RomMountError('pack.jsonl must contain exactly 1 manifest row', {
-      code: 'KB_ROM_MOUNT_ERROR',
-    });
-  }
-  const pack = packRows[0];
+  const pack = parseJsonObject(fs.readFileSync(packFileCheck.real), { schema: 'pack' });
 
   const { manifest, byteLength } = loadRomManifest(packReal);
 
   if (manifest.packId !== pack.packId) {
     throw new RomMountError(
-      `rom.jsonl packId '${manifest.packId}' does not match pack.jsonl packId '${pack.packId}'`,
+      `rom.json packId '${manifest.packId}' does not match pack.json packId '${pack.packId}'`,
       { code: 'KB_HEADER_PACK_MISMATCH' }
     );
   }

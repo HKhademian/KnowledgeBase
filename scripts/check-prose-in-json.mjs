@@ -41,7 +41,9 @@ const PROVENANCE_SCALAR_KEY_SET = new Set(PROVENANCE_SCALAR_KEYS);
 
 const PROSE_KEY_SET = new Set(PROSE_KEYS);
 const SCHEMA_BY_FILE = Object.freeze({
-  'pack.jsonl': 'pack',
+  'pack.json': 'pack',
+  'rom.json': 'rom',
+  'bootstrap.json': 'bootstrapManifest',
   'index/entries.jsonl': 'indexEntry',
   'index/categories.jsonl': 'indexCategory',
   'index/tags.jsonl': 'indexTag',
@@ -54,8 +56,8 @@ const SCHEMA_BY_FILE = Object.freeze({
   'index/repos.jsonl': 'repoEdge',
   'sources.jsonl': 'source',
   'endpoints.jsonl': 'endpoint',
-  'catalog.jsonl': 'catalog',
-  'daemon.config.jsonl': 'daemonConfig',
+  'catalog.json': 'catalog',
+  'daemon.config.json': 'daemonConfig',
   'daemon.json': 'daemonMetadata',
   'bindings.jsonl': 'instanceBinding',
 });

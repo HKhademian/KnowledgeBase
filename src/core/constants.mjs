@@ -193,7 +193,7 @@ export function resolveInstanceDir(opts = {}) {
     canonicalInstanceDir,
     sourcesFile: joinInstancePath(platform, instanceDir, 'sources.jsonl'),
     endpointsFile: joinInstancePath(platform, instanceDir, 'endpoints.jsonl'),
-    configFile: joinInstancePath(platform, instanceDir, 'daemon.config.jsonl'),
+    configFile: joinInstancePath(platform, instanceDir, 'daemon.config.json'),
     metadataFile: joinInstancePath(platform, instanceDir, 'daemon.json'),
     tokenFile: joinInstancePath(platform, instanceDir, 'daemon.token'),
     pidFile: joinInstancePath(platform, instanceDir, 'daemon.pid'),

@@ -31,7 +31,7 @@ function makePack(packDir, packId = 'cas-pack') {
     entryCount: 1,
     updatedAt: '2026-12-30T10:00:00Z',
   };
-  fs.writeFileSync(path.join(packDir, 'pack.jsonl'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
+  fs.writeFileSync(path.join(packDir, 'pack.json'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
   const alphaDoc = serializeLine1Header(
     {
       id: `${packId}/alpha`,

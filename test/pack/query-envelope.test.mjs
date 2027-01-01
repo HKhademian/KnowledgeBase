@@ -280,7 +280,7 @@ test('PA-008: queryPack can query a built pack directory directly on disk', asyn
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-query-fs-'));
   try {
     fs.writeFileSync(
-      path.join(tmp, 'pack.jsonl'),
+      path.join(tmp, 'pack.json'),
       serializeJsonl(
         [
           {
@@ -647,7 +647,7 @@ test('SEC-P1-01 regression: applyTombstones and queryPack defeat _boundPackId/_b
   );
 });
 
-test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trailing slash), index/, pack.jsonl, entries.jsonl, and tombstones.jsonl', () => {
+test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trailing slash), index/, pack.json, entries.jsonl, and tombstones.jsonl', () => {
   const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-query-symlink-'));
   try {
     const validPackDir = path.join(baseTmp, 'valid-pack');
@@ -669,7 +669,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
       ],
       { schema: 'pack' }
     );
-    fs.writeFileSync(path.join(validPackDir, 'pack.jsonl'), manifestJsonl, 'utf8');
+    fs.writeFileSync(path.join(validPackDir, 'pack.json'), manifestJsonl, 'utf8');
     fs.writeFileSync(
       path.join(validPackDir, 'guide.md'),
       serializeLine1Header(
@@ -702,7 +702,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
     );
 
     // Prepare outside target files for individual manifest/index symlink tests
-    const outsidePackJsonl = path.join(outsideDir, 'pack.jsonl');
+    const outsidePackJsonl = path.join(outsideDir, 'pack.json');
     const outsideEntriesJsonl = path.join(outsideDir, 'entries.jsonl');
     const outsideTombstonesJsonl = path.join(outsideDir, 'tombstones.jsonl');
     const outsideIndexDir = path.join(outsideDir, 'index-dir');
@@ -712,10 +712,10 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
     fs.writeFileSync(outsideTombstonesJsonl, '', 'utf8');
     fs.copyFileSync(outsideEntriesJsonl, path.join(outsideIndexDir, 'entries.jsonl'));
 
-    // 2. Symlinked pack.jsonl
+    // 2. Symlinked pack.json
     const symManifestDir = path.join(baseTmp, 'sym-manifest');
     fs.mkdirSync(symManifestDir, { recursive: true });
-    fs.symlinkSync(outsidePackJsonl, path.join(symManifestDir, 'pack.jsonl'));
+    fs.symlinkSync(outsidePackJsonl, path.join(symManifestDir, 'pack.json'));
     assert.throws(
       () => queryPack(symManifestDir),
       (err) => err instanceof PackQueryError && err.code === 'KB_SYMLINK_REJECTED'
@@ -724,7 +724,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
     // 3. Symlinked index/ directory
     const symIndexDirPack = path.join(baseTmp, 'sym-index-dir');
     fs.mkdirSync(symIndexDirPack, { recursive: true });
-    fs.writeFileSync(path.join(symIndexDirPack, 'pack.jsonl'), manifestJsonl, 'utf8');
+    fs.writeFileSync(path.join(symIndexDirPack, 'pack.json'), manifestJsonl, 'utf8');
     fs.symlinkSync(outsideIndexDir, path.join(symIndexDirPack, 'index'));
     assert.throws(
       () => queryPack(symIndexDirPack),
@@ -734,7 +734,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
     // 4. Symlinked index/entries.jsonl
     const symEntriesPack = path.join(baseTmp, 'sym-entries');
     fs.mkdirSync(path.join(symEntriesPack, 'index'), { recursive: true });
-    fs.writeFileSync(path.join(symEntriesPack, 'pack.jsonl'), manifestJsonl, 'utf8');
+    fs.writeFileSync(path.join(symEntriesPack, 'pack.json'), manifestJsonl, 'utf8');
     fs.symlinkSync(outsideEntriesJsonl, path.join(symEntriesPack, 'index', 'entries.jsonl'));
     assert.throws(
       () => queryPack(symEntriesPack),
@@ -744,7 +744,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
     // 5. Symlinked index/tombstones.jsonl
     const symIdxTombPack = path.join(baseTmp, 'sym-idx-tomb');
     fs.mkdirSync(path.join(symIdxTombPack, 'index'), { recursive: true });
-    fs.writeFileSync(path.join(symIdxTombPack, 'pack.jsonl'), manifestJsonl, 'utf8');
+    fs.writeFileSync(path.join(symIdxTombPack, 'pack.json'), manifestJsonl, 'utf8');
     fs.copyFileSync(outsideEntriesJsonl, path.join(symIdxTombPack, 'index', 'entries.jsonl'));
     fs.symlinkSync(outsideTombstonesJsonl, path.join(symIdxTombPack, 'index', 'tombstones.jsonl'));
     assert.throws(
@@ -755,7 +755,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
     // 6. Symlinked root tombstones.jsonl
     const symRootTombPack = path.join(baseTmp, 'sym-root-tomb');
     fs.mkdirSync(symRootTombPack, { recursive: true });
-    fs.writeFileSync(path.join(symRootTombPack, 'pack.jsonl'), manifestJsonl, 'utf8');
+    fs.writeFileSync(path.join(symRootTombPack, 'pack.json'), manifestJsonl, 'utf8');
     fs.symlinkSync(outsideTombstonesJsonl, path.join(symRootTombPack, 'tombstones.jsonl'));
     assert.throws(
       () => queryPack(symRootTombPack),
@@ -773,7 +773,7 @@ test('SPEC §2.4 regression: queryPack rejects symlinked packDir (including trai
             entries: [
               {
                 id: 'disk-pack/escape',
-                path: '../outside/pack.jsonl',
+                path: '../outside/pack.json',
                 title: 'Escape',
                 updatedAt: '2026-12-30T20:00:00Z',
               },

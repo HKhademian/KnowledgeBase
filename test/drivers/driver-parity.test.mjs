@@ -72,7 +72,7 @@ function createFixturePack(packDir) {
     entryCount: 3,
     updatedAt: '2026-12-30T10:00:00Z',
   };
-  fs.writeFileSync(path.join(packDir, 'pack.jsonl'), serializeJsonl([manifest]), 'utf8');
+  fs.writeFileSync(path.join(packDir, 'pack.json'), serializeJsonl([manifest]), 'utf8');
 
   const docs = [
     {
@@ -576,7 +576,7 @@ describe('SEC-P1-02 & SEC-P1-03: Static & Git Driver Security Hardening', () => 
           seenAuthHeaders.push({ url, auth: init.headers?.Authorization ?? null });
           return new Response(null, {
             status: 302,
-            headers: { Location: 'https://evil.example.net/pack.jsonl' },
+            headers: { Location: 'https://evil.example.net/pack.json' },
           });
         },
       }
@@ -584,7 +584,7 @@ describe('SEC-P1-02 & SEC-P1-03: Static & Git Driver Security Hardening', () => 
 
     await assert.rejects(() => redirectDriver.getManifest(), { code: 'KB_SSRF_REDIRECT_BLOCKED' });
     assert.equal(seenAuthHeaders.length, 1);
-    assert.equal(seenAuthHeaders[0].url, 'https://packs.example.com/demo/pack.jsonl');
+    assert.equal(seenAuthHeaders[0].url, 'https://packs.example.com/demo/pack.json');
     assert.equal(seenAuthHeaders[0].auth, 'Bearer origin-pinned-secret');
   });
 
@@ -752,7 +752,7 @@ describe('SEC-P1-02 & SEC-P1-03: Static & Git Driver Security Hardening', () => 
       const reservedPaths = [
         '.git/config',
         ['.git', 'modules'].join(''),
-        'pack.jsonl',
+        'pack.json',
         'repos.jsonl',
         'tombstones.jsonl',
         'index/entries.jsonl',

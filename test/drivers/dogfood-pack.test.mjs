@@ -69,7 +69,7 @@ function buildEmbeddedDogfoodFixture(destDir) {
     entryCount: 2,
     updatedAt: '2026-12-30T10:00:00Z',
   };
-  fs.writeFileSync(path.join(destDir, 'pack.jsonl'), serializeJsonl([manifest]), 'utf8');
+  fs.writeFileSync(path.join(destDir, 'pack.json'), serializeJsonl([manifest]), 'utf8');
 
   const specHeader = {
     id: 'kb-dogfood/spec-v1',
@@ -110,15 +110,15 @@ function buildEmbeddedDogfoodFixture(destDir) {
 
 /**
  * Portable pack resolution order:
- * 1. process.env.KB_DOCS_PACK (if set and contains pack.jsonl)
- * 2. ../docs relative to cwd (if exists and contains pack.jsonl)
+ * 1. process.env.KB_DOCS_PACK (if set and contains pack.json)
+ * 2. ../docs relative to cwd (if exists and contains pack.json)
  * 3. Embedded synthetic temp fixture
  */
 function resolveDogfoodPackIntoTemp(destDir) {
   const envPack = process.env.KB_DOCS_PACK;
   if (typeof envPack === 'string' && envPack.trim().length > 0) {
     const resolvedEnv = path.resolve(envPack);
-    if (fs.existsSync(path.join(resolvedEnv, 'pack.jsonl'))) {
+    if (fs.existsSync(path.join(resolvedEnv, 'pack.json'))) {
       fs.cpSync(resolvedEnv, destDir, {
         recursive: true,
         filter: (src) => path.basename(src) !== '.git' && path.basename(src) !== 'node_modules',
@@ -128,7 +128,7 @@ function resolveDogfoodPackIntoTemp(destDir) {
   }
 
   const relativeDocs = path.resolve(process.cwd(), '..', 'docs');
-  if (fs.existsSync(path.join(relativeDocs, 'pack.jsonl'))) {
+  if (fs.existsSync(path.join(relativeDocs, 'pack.json'))) {
     fs.cpSync(relativeDocs, destDir, {
       recursive: true,
       filter: (src) => path.basename(src) !== '.git' && path.basename(src) !== 'node_modules',

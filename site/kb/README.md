@@ -8,11 +8,11 @@ Packs can live in local directories, static HTTP servers, REST APIs, or Git repo
 ## Core Rules
 
 - **No runtime dependencies**: Uses only built-in Node.js modules, which keeps startup fast and avoids third-party runtime packages.
-- **Markdown for prose, JSONL for metadata**: Document text stays in `.md` files. JSONL manifests and generated indexes store only structured metadata, hashes, and links.
+- **Markdown for prose, JSONL for metadata**: Document text stays in `.md` files. Single-object JSON manifests and generated JSONL indexes store only structured metadata, hashes, and links.
 - **Search indexes before reading bodies**: Clients query compact JSONL indexes first and fetch document text only when needed, within explicit byte and token limits.
 - **Trust levels**: Each pack declares a trust level (`official`, `team`, `project`, `personal`, or `local`) that controls precedence and deletion authority.
 - **Local sockets only**: `kb-daemon` listens on a user-scoped Unix domain socket or Windows named pipe with an idle timeout instead of opening a TCP port.
-- **Separate extension packages**: Domain-specific tools live in sibling `rom.jsonl` packages rather than inside the core `kb` program.
+- **Separate extension packages**: Domain-specific tools live in sibling `rom.json` packages rather than inside the core `kb` program.
 
 ## Where to Go Next
 

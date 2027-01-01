@@ -19,7 +19,7 @@ function makeTempDir(prefix) {
 
 function writePack(dir, manifest, entries, tombstones = null) {
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'pack.jsonl'), `${JSON.stringify(manifest)}\n`, 'utf8');
+  fs.writeFileSync(path.join(dir, 'pack.json'), `${JSON.stringify(manifest)}\n`, 'utf8');
   for (const [relPath, content] of Object.entries(entries)) {
     const abs = path.join(dir, ...relPath.split('/'));
     fs.mkdirSync(path.dirname(abs), { recursive: true });

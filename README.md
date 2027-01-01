@@ -9,10 +9,10 @@ Packs can live in local directories, static HTTP servers, REST APIs, or Git repo
 ## How It Works
 
 - **No runtime dependencies**: Uses only built-in Node.js modules.
-- **Markdown documents, JSONL indexes**: Document text stays in UTF-8 Markdown files with LF line endings. JSONL manifests and generated `index/*.jsonl` files store only metadata, hashes, and `kb://` links.
+- **Markdown documents, JSONL indexes**: Document text stays in UTF-8 Markdown files with LF line endings. Single-object JSON manifests and generated `index/*.jsonl` tables store only metadata, hashes, and `kb://` links.
 - **Read indexes before bodies**: Clients search compact indexes first and fetch full document text only when needed, within explicit byte and token limits.
 - **Local-only IPC and default guards**: `kb-daemon` listens on a user-scoped Unix domain socket or Windows named pipe with an idle timeout (`10s` to `24h`, default `60m`). Network and Git commands validate origins and paths, remote changes require two-step dry-run confirmation tokens, entry saves support `expectedSha256` checks, and updates verify Ed25519 signatures.
-- **Separate ROM packages**: Domain-specific tooling lives in sibling `rom.jsonl` packages with their own `<rom>_*` MCP servers instead of being added to the core CLI.
+- **Separate ROM packages**: Domain-specific tooling lives in sibling `rom.json` packages with their own `<rom>_*` MCP servers instead of being added to the core CLI.
 
 ## Quickstart
 

@@ -23,7 +23,7 @@ export function resolveDogfoodPack() {
     try {
       const stat = fs.lstatSync(path.resolve(candidate));
       if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
-      if (!fs.existsSync(path.join(candidate, 'pack.jsonl'))) continue;
+      if (!fs.existsSync(path.join(candidate, 'pack.json'))) continue;
       return { dir: path.resolve(candidate), source: candidate === candidates[0] ? 'env' : 'sibling' };
     } catch {
       // try next candidate

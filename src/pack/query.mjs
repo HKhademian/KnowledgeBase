@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { parseJsonObject } from '../core/json.mjs';
 import { parseJsonl } from '../core/jsonl.mjs';
 import { readHeaderSlice, readSummarySlice, verifyEntryDigest } from './byte-range.mjs';
 import {
@@ -386,18 +387,21 @@ function loadPackUnitFromDir(packDir) {
   const canonicalRoot = resolveContainedPackRoot(packDir);
   const realPackManifestPath = assertContainedRegularFile(
     canonicalRoot,
-    path.join(canonicalRoot, 'pack.jsonl'),
-    'pack.jsonl',
+    path.join(canonicalRoot, 'pack.json'),
+    'pack.json',
     { required: true }
   );
   const packManifestBuf = fs.readFileSync(realPackManifestPath);
-  const packRows = parseJsonl(packManifestBuf, { schema: 'pack' });
-  if (packRows.length !== 1) {
-    throw new PackQueryError(`Invalid pack.jsonl in ${packDir}`, {
+  let pack;
+  try {
+    pack = parseJsonObject(packManifestBuf, { schema: 'pack' });
+  } catch (err) {
+    if (err?.code === 'KB_VALIDATION_ERROR') throw err;
+    throw new PackQueryError(`Invalid pack.json in ${packDir}: ${err.message}`, {
       code: 'KB_PACK_MANIFEST_INVALID',
+      cause: err,
     });
   }
-  const pack = packRows[0];
 
   const indexDirPath = path.join(canonicalRoot, 'index');
   let realIndexDir = null;

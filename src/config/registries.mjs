@@ -9,6 +9,7 @@ import {
   resolveInstanceName,
   validateInstanceName,
 } from '../core/constants.mjs';
+import { parseJsonObject, serializeJsonObject } from '../core/json.mjs';
 import { parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { assertValidSchema, validateSchema } from '../core/schemas.mjs';
 import { discoverRomManifest } from '../rom/manifest.mjs';
@@ -474,27 +475,29 @@ export function resolveInstanceSelection(opts = {}) {
 
 export function readDaemonConfig(opts = {}) {
   const info = resolveInstanceDir(opts);
-  const hardened = lstatHardenedUserFile(info.configFile, 'daemon.config.jsonl', opts);
+  const hardened = lstatHardenedUserFile(info.configFile, 'daemon.config.json', opts);
   if (hardened === null) return null;
   const raw = fs.readFileSync(hardened.resolved);
   if (raw.length === 0) return null;
-  const rows = parseJsonl(raw);
-  if (rows.length !== 1) {
-    throw new RegistryError('daemon.config.jsonl must contain exactly 1 JSONL row', {
+  let row;
+  try {
+    row = parseJsonObject(raw);
+  } catch (err) {
+    throw new RegistryError(`daemon.config.json must contain a valid JSON object: ${err.message}`, {
       code: 'KB_REGISTRY_SCHEMA_INVALID',
+      cause: err,
     });
   }
-  const row = rows[0];
   const schemaRes = validateSchema('daemonConfig', row);
   if (!schemaRes.ok) {
     throw new RegistryError(
-      `daemon.config.jsonl validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
+      `daemon.config.json validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
       { code: 'KB_REGISTRY_SCHEMA_INVALID' }
     );
   }
   if (row.instance !== info.instance) {
     throw new RegistryError(
-      `daemon.config.jsonl instance '${row.instance}' does not match '${info.instance}'`,
+      `daemon.config.json instance '${row.instance}' does not match '${info.instance}'`,
       { code: 'KB_REGISTRY_SCHEMA_INVALID' }
     );
   }
@@ -511,17 +514,17 @@ export function writeDaemonConfig(config, opts = {}) {
   const schemaRes = validateSchema('daemonConfig', record);
   if (!schemaRes.ok) {
     throw new RegistryError(
-      `daemon.config.jsonl validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
+      `daemon.config.json validation failed: ${schemaRes.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`,
       { code: 'KB_REGISTRY_SCHEMA_INVALID' }
     );
   }
   if (record.instance !== info.instance) {
-    throw new RegistryError('daemon.config.jsonl instance must match the target instance', {
+    throw new RegistryError('daemon.config.json instance must match the target instance', {
       code: 'KB_REGISTRY_SCHEMA_INVALID',
     });
   }
-  lstatHardenedUserFile(info.configFile, 'daemon.config.jsonl', opts);
-  const serialized = serializeJsonl([record], { schema: 'daemonConfig' });
+  lstatHardenedUserFile(info.configFile, 'daemon.config.json', opts);
+  const serialized = serializeJsonObject(record, { schema: 'daemonConfig' });
   atomicWriteFile0600(info.configFile, serialized);
   return cloneRecord(record);
 }
@@ -532,13 +535,15 @@ export function readDaemonMetadata(opts = {}) {
   if (hardened === null) return null;
   const raw = fs.readFileSync(hardened.resolved);
   if (raw.length === 0) return null;
-  const rows = parseJsonl(raw);
-  if (rows.length !== 1) {
-    throw new RegistryError('daemon.json must contain exactly 1 JSONL row', {
+  let row;
+  try {
+    row = parseJsonObject(raw);
+  } catch (err) {
+    throw new RegistryError(`daemon.json must contain a valid JSON object: ${err.message}`, {
       code: 'KB_REGISTRY_SCHEMA_INVALID',
+      cause: err,
     });
   }
-  const row = rows[0];
   const schemaRes = validateSchema('daemonMetadata', row);
   if (!schemaRes.ok) {
     throw new RegistryError(
@@ -577,7 +582,7 @@ export function writeDaemonMetadata(metadata, opts = {}) {
       code: 'KB_REGISTRY_SCHEMA_INVALID',
     });
   }
-  const serialized = serializeJsonl([record], { schema: 'daemonMetadata' });
+  const serialized = serializeJsonObject(record, { schema: 'daemonMetadata' });
   atomicWriteFile0600(info.metadataFile, serialized);
   return cloneRecord(record);
 }
@@ -1158,13 +1163,13 @@ export function listBatteries(opts = {}) {
   for (const src of filteredSources) {
     if (src.transport !== 'static-fs' || typeof src.uri !== 'string' || src.uri.length === 0) continue;
     try {
-      // Discover optional sibling rom.jsonl alongside static-fs pack sources.
+      // Discover optional sibling rom.json alongside static-fs pack sources.
       const discovered = discoverRomManifest(src.uri);
       if (discovered && discovered.manifest) {
         romManifestBySourceId.set(src.id, discovered.manifest);
       }
     } catch {
-      // Unreadable or invalid sibling rom.jsonl is skipped in passive discovery.
+      // Unreadable or invalid sibling rom.json is skipped in passive discovery.
     }
   }
 
@@ -1177,7 +1182,7 @@ export function listBatteries(opts = {}) {
   }
 
   // When not filtering by endpoint profile, also include sources tagged with "battery:<name>"
-  // or carrying a sibling rom.jsonl manifest, unless that battery already has registered
+  // or carrying a sibling rom.json manifest, unless that battery already has registered
   // endpoints that were filtered out by enabledOnly.
   if (!profileFilter) {
     const endpointBatteries = new Set(allEndpoints.map((ep) => ep.battery));

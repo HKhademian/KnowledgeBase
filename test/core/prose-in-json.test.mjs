@@ -149,7 +149,7 @@ test('PA-047: --dogfood / KB_DOCS_PACK scans only the explicit docs pack and nev
     const cleanRes = runProseLint(['--dogfood'], { KB_DOCS_PACK: pack });
     assert.equal(cleanRes.ok, true, JSON.stringify(cleanRes.findings));
 
-    const packPath = path.join(pack, 'pack.jsonl');
+    const packPath = path.join(pack, 'pack.json');
     const manifest = JSON.parse(fs.readFileSync(packPath, 'utf8').trim());
     manifest.description = 'prose on pack manifest';
     fs.writeFileSync(packPath, `${JSON.stringify(manifest)}\n`, 'utf8');

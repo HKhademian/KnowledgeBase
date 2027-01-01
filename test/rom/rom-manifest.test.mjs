@@ -39,29 +39,31 @@ function validManifest(overrides = {}) {
   };
 }
 
-describe('PA-068 / SEC-ROM-01: Sibling rom.jsonl strict schema and loader', () => {
-  it('validates kb://schemas/rom with additionalProperties: false and round-trips single-line JSONL', () => {
+describe('PA-068 / SEC-ROM-01: Sibling rom.json strict schema and loader', () => {
+  it('validates kb://schemas/rom with additionalProperties: false and round-trips pretty-printed JSON', () => {
     assert.equal(ROM_MANIFEST_SCHEMA.$id, 'kb://schemas/rom');
     assert.equal(ROM_MANIFEST_SCHEMA.additionalProperties, false);
-    assert.equal(ROM_MANIFEST_FILE, 'rom.jsonl');
+    assert.equal(ROM_MANIFEST_FILE, 'rom.json');
     assert.equal(ROM_MANIFEST_MAX_BYTES, 4096);
 
     const sample = validManifest();
     assert.equal(validateSchema('rom', sample).ok, true);
 
     const serialized = serializeRomManifest(sample);
+    assert.equal(serialized, `${JSON.stringify(sample, null, 2)}\n`);
     assert.ok(serialized.endsWith('\n'));
     assert.equal(serialized.includes('\r'), false);
     const parsed = parseRomManifest(serialized);
     assert.deepEqual(parsed.manifest, sample);
     assert.ok(parsed.byteLength > 0 && parsed.byteLength <= 4096);
+    assert.deepEqual(parseRomManifest(`${JSON.stringify(sample)}\n`).manifest, sample);
 
     const dir = makeTempDir();
     try {
-      fs.writeFileSync(path.join(dir, 'rom.jsonl'), serialized, 'utf8');
+      fs.writeFileSync(path.join(dir, 'rom.json'), serialized, 'utf8');
       const loaded = loadRomManifest(dir);
       assert.deepEqual(loaded.manifest, sample);
-      assert.equal(loaded.path, path.join(dir, 'rom.jsonl'));
+      assert.equal(loaded.path, path.join(dir, 'rom.json'));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -74,7 +76,7 @@ describe('PA-068 / SEC-ROM-01: Sibling rom.jsonl strict schema and loader', () =
     assert.ok(ROM_PROSE_KEYS.includes('reason'));
 
     for (const proseKey of ['description', 'notes', 'summary', 'reason', 'bodyMd', 'content']) {
-      const bad = { ...validManifest(), [proseKey]: 'Human prose does not belong in rom.jsonl.' };
+      const bad = { ...validManifest(), [proseKey]: 'Human prose does not belong in rom.json.' };
       assert.equal(validateSchema('rom', bad).ok, false);
       assert.throws(
         () => parseRomManifest(`${JSON.stringify(bad)}\n`),
@@ -89,7 +91,7 @@ describe('PA-068 / SEC-ROM-01: Sibling rom.jsonl strict schema and loader', () =
     );
   });
 
-  it('SEC-ROM-01: enforces <= 4096 UTF-8 byte ceiling, single line, LF-only, no BOM, no CRLF', () => {
+  it('SEC-ROM-01: enforces <= 4096 UTF-8 byte ceiling, single JSON object, LF-only, no BOM, no CRLF', () => {
     const base = validManifest();
     const validLine = `${JSON.stringify(base)}\n`;
     assert.equal(parseRomManifest(validLine).manifest.romId, 'recorder');
@@ -102,9 +104,13 @@ describe('PA-068 / SEC-ROM-01: Sibling rom.jsonl strict schema and loader', () =
       (err) => err instanceof RomManifestError && err.code === 'KB_ROM_MANIFEST_INVALID'
     );
 
-    // Multi-line rom.jsonl rejected
+    // Multi-object / trailing garbage rom.json rejected
     assert.throws(
       () => parseRomManifest(`${JSON.stringify(base)}\n${JSON.stringify(base)}\n`),
+      (err) => err instanceof RomManifestError && err.code === 'KB_ROM_MANIFEST_INVALID'
+    );
+    assert.throws(
+      () => parseRomManifest('[]\n'),
       (err) => err instanceof RomManifestError && err.code === 'KB_ROM_MANIFEST_INVALID'
     );
 
@@ -163,7 +169,7 @@ describe('PA-068 / SEC-ROM-01: Sibling rom.jsonl strict schema and loader', () =
     assert.equal(validateSchema('rom', badPrefix).ok, false);
   });
 
-  it('discoverRomManifest returns null when sibling rom.jsonl is absent and rejects symlinked rom.jsonl', () => {
+  it('discoverRomManifest returns null when sibling rom.json is absent and rejects symlinked rom.json', () => {
     const dir = makeTempDir();
     try {
       assert.equal(discoverRomManifest(dir), null);
@@ -173,9 +179,9 @@ describe('PA-068 / SEC-ROM-01: Sibling rom.jsonl strict schema and loader', () =
       );
 
       if (process.platform !== 'win32') {
-        const target = path.join(dir, 'real-rom.jsonl');
+        const target = path.join(dir, 'real-rom.json');
         fs.writeFileSync(target, serializeRomManifest(validManifest()), 'utf8');
-        fs.symlinkSync(target, path.join(dir, 'rom.jsonl'));
+        fs.symlinkSync(target, path.join(dir, 'rom.json'));
         assert.throws(
           () => loadRomManifest(dir),
           (err) => err instanceof RomManifestError && err.code === 'KB_SYMLINK_REJECTED'

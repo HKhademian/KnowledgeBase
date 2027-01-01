@@ -124,7 +124,7 @@ test('PA-077: indexer, static-driver, and git-driver support .meta/.summary.md s
     const summaryMd = 'Pure Markdown summary sidecar.\n';
 
     fs.writeFileSync(
-      path.join(packDir, 'pack.jsonl'),
+      path.join(packDir, 'pack.json'),
       serializeJsonl([
         {
           schemaVersion: 1,

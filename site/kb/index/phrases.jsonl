@@ -18,5 +18,5 @@
 {"phrase":"mount static pack","count":1,"ids":["kb-public/quickstart"]}
 {"phrase":"public only","count":1,"ids":["kb-public/kb-uri"]}
 {"phrase":"read only profile","count":1,"ids":["kb-public/mcp-guide"]}
-{"phrase":"rom jsonl","count":1,"ids":["kb-public/rom-contract"]}
+{"phrase":"rom json","count":1,"ids":["kb-public/rom-contract"]}
 {"phrase":"setup guide","count":1,"ids":["kb-public/skill"]}

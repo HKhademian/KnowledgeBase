@@ -187,7 +187,7 @@ describe('PA-056: Canonical kb:// URI grammar, formatter, typed edges[], and ind
     const dir = makeTempDir('kb-uri-idx-');
     try {
       fs.writeFileSync(
-        path.join(dir, 'pack.jsonl'),
+        path.join(dir, 'pack.json'),
         `${JSON.stringify({
           schemaVersion: 1,
           packId: 'uri-pack',

@@ -51,7 +51,7 @@
             <div class="machine-links" aria-label="Files for agents" style="gap:14px">
               <a href="./SKILL.md">SKILL.md</a>
               <a href="./llms.txt">llms.txt</a>
-              <a href="./kb/pack.jsonl">kb/pack.jsonl</a>
+              <a href="./kb/pack.json">kb/pack.json</a>
               <a href="./kb/index/entries.jsonl">kb/index/entries.jsonl</a>
             </div>
             <ol class="mode-steps">
@@ -76,7 +76,7 @@ node bin/kb.mjs --help</code></pre>
 
         <div class="actions">
           <a class="btn btn-primary" href="./explore.html">Browse the documentation</a>
-          <a class="btn" href="./kb/pack.jsonl">Static pack manifest</a>
+          <a class="btn" href="./kb/pack.json">Static pack manifest</a>
         </div>
       </div>
     </section>
@@ -95,11 +95,11 @@ node bin/kb.mjs --help</code></pre>
           </article>
           <article class="card">
             <h3>Plain Markdown files</h3>
-            <p>All documentation stays in UTF-8 Markdown files with LF line endings. JSONL manifests and generated indexes hold only metadata, hashes, and <code>kb://</code> links.</p>
+            <p>All documentation stays in UTF-8 Markdown files with LF line endings. Single-object JSON manifests and generated JSONL indexes hold only metadata, hashes, and <code>kb://</code> links.</p>
           </article>
           <article class="card">
             <h3>Separate extension packages</h3>
-            <p>Domain-specific commands live in sibling <code>rom.jsonl</code> packages with their own <code>&lt;rom&gt;_*</code> MCP servers, rather than inside the main <code>kb</code> command.</p>
+            <p>Domain-specific commands live in sibling <code>rom.json</code> packages with their own <code>&lt;rom&gt;_*</code> MCP servers, rather than inside the main <code>kb</code> command.</p>
           </article>
         </div>
       </div>

@@ -32,7 +32,7 @@ function makePack(dir, packId = 'sample') {
     entryCount: 1,
     updatedAt: '2026-12-30T10:00:00Z',
   };
-  fs.writeFileSync(path.join(dir, 'pack.jsonl'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
+  fs.writeFileSync(path.join(dir, 'pack.json'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
   fs.writeFileSync(
     path.join(dir, 'hello.md'),
     serializeLine1Header(

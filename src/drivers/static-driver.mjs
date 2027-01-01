@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { resolveAuth, tlsOptions } from '../core/constants.mjs';
 import { HEADER_LINE_REGEX, parseLine1Header, readEntryDocument, serializeLine1Header } from '../core/header.mjs';
+import { parseJsonObject, serializeJsonObject } from '../core/json.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
 import { readFileRange, readHeaderSlice, readSummarySlice, verifyEntryDigest } from '../pack/byte-range.mjs';
@@ -225,7 +226,7 @@ function rejectReadOnly(methodName) {
 
 const RESERVED_STATIC_ENTRY_SEGMENTS = new Set([
   '.git',
-  'pack.jsonl',
+  'pack.json',
   'repos.jsonl',
   'tombstones.jsonl',
   'index',
@@ -655,18 +656,21 @@ export function createStaticDriver(source, opts = {}) {
   }
 
   async function getManifest() {
-    const rawBuf = await readFileBytes('pack.jsonl', { optional: false });
-    const rows = parseJsonl(rawBuf, { schema: 'pack' });
-    if (rows.length !== 1) {
-      throw new DriverError(`pack.jsonl must contain exactly 1 manifest row (got ${rows.length})`, {
+    const rawBuf = await readFileBytes('pack.json', { optional: false });
+    let manifest;
+    try {
+      manifest = parseJsonObject(rawBuf, { schema: 'pack' });
+    } catch (err) {
+      if (err?.code === 'KB_VALIDATION_ERROR') throw err;
+      throw new DriverError(`pack.json must contain a valid JSON object: ${err.message}`, {
         code: 'KB_PACK_MANIFEST_INVALID',
         statusCode: 500,
+        cause: err,
       });
     }
-    const manifest = rows[0];
     if (normalizedSource.packId !== undefined && manifest.packId !== normalizedSource.packId) {
       throw new DriverError(
-        `pack.jsonl packId '${manifest.packId}' does not match configured source.packId '${normalizedSource.packId}'`,
+        `pack.json packId '${manifest.packId}' does not match configured source.packId '${normalizedSource.packId}'`,
         { code: 'KB_ENTRY_NAMESPACE_MISMATCH', statusCode: 400 }
       );
     }
@@ -968,8 +972,8 @@ export function createStaticDriver(source, opts = {}) {
     assertValidSchema('pack', nextManifest);
     writeContainedFsFileAtomic(
       localRootPath,
-      'pack.jsonl',
-      serializeJsonl([nextManifest], { schema: 'pack' }),
+      'pack.json',
+      serializeJsonObject(nextManifest, { schema: 'pack' }),
       fsImpl
     );
     buildPackIndexes(written.canonicalRoot, { write: true, fs: fsImpl });
@@ -1102,8 +1106,8 @@ export function createStaticDriver(source, opts = {}) {
     assertValidSchema('pack', nextManifest);
     writeContainedFsFileAtomic(
       canonicalRoot,
-      'pack.jsonl',
-      serializeJsonl([nextManifest], { schema: 'pack' }),
+      'pack.json',
+      serializeJsonObject(nextManifest, { schema: 'pack' }),
       fsImpl
     );
     buildPackIndexes(canonicalRoot, { write: true, fs: fsImpl });

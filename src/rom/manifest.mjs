@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertUtf8LfNoBom } from '../core/jsonl.mjs';
+import { parseJsonObject, serializeJsonObject } from '../core/json.mjs';
 import { ROM_MANIFEST_SCHEMA, validateSchema } from '../core/schemas.mjs';
 
 export { ROM_MANIFEST_SCHEMA };
 
-export const ROM_MANIFEST_FILE = 'rom.jsonl';
+export const ROM_MANIFEST_FILE = 'rom.json';
 export const ROM_MANIFEST_MAX_BYTES = 4_096;
 
 export const ROM_PROSE_KEYS = Object.freeze([
@@ -68,7 +68,7 @@ export function assertNoRomProseKeys(value, pointer = '$') {
     const childPath = `${pointer}.${key}`;
     if (ROM_PROSE_KEY_SET.has(key)) {
       throw new RomManifestError(
-        `Prose key '${key}' at ${childPath} is prohibited in ROM JSONL metadata`,
+        `Prose key '${key}' at ${childPath} is prohibited in ROM JSON metadata`,
         { code: 'KB_ROM_MANIFEST_INVALID' }
       );
     }
@@ -91,78 +91,19 @@ function deepFreezeClone(value) {
 }
 
 export function parseRomManifest(input) {
-  let text;
-  try {
-    text = assertUtf8LfNoBom(input);
-  } catch (err) {
-    throw new RomManifestError(
-      `rom.jsonl must be strict UTF-8 LF-only without BOM or CRLF: ${err.message}`,
-      { code: 'KB_ROM_MANIFEST_INVALID', cause: err }
-    );
-  }
-
-  const totalBytes = Buffer.byteLength(text, 'utf8');
-  if (totalBytes === 0) {
-    throw new RomManifestError('rom.jsonl must contain exactly one JSON object line (file is empty)', {
-      code: 'KB_ROM_MANIFEST_INVALID',
-    });
-  }
-  if (totalBytes > ROM_MANIFEST_MAX_BYTES) {
-    throw new RomManifestError(
-      `rom.jsonl exceeds maximum size of ${ROM_MANIFEST_MAX_BYTES} UTF-8 bytes (got ${totalBytes} bytes)`,
-      { code: 'KB_ROM_MANIFEST_INVALID' }
-    );
-  }
-
-  const lines = text.split('\n');
-  if (lines[lines.length - 1] === '') {
-    lines.pop();
-  }
-  if (lines.length !== 1) {
-    throw new RomManifestError(
-      `rom.jsonl must contain exactly 1 single-line JSON object (found ${lines.length} lines)`,
-      { code: 'KB_ROM_MANIFEST_INVALID' }
-    );
-  }
-
-  const rawLine = lines[0];
-  if (rawLine.length === 0 || rawLine.trim() !== rawLine) {
-    throw new RomManifestError('rom.jsonl line must not be blank or have leading/trailing whitespace', {
-      code: 'KB_ROM_MANIFEST_INVALID',
-    });
-  }
-
-  const lineBytes = Buffer.byteLength(rawLine, 'utf8');
-  if (lineBytes > ROM_MANIFEST_MAX_BYTES) {
-    throw new RomManifestError(
-      `rom.jsonl line exceeds maximum size of ${ROM_MANIFEST_MAX_BYTES} UTF-8 bytes (got ${lineBytes} bytes)`,
-      { code: 'KB_ROM_MANIFEST_INVALID' }
-    );
-  }
-
   let parsed;
   try {
-    parsed = JSON.parse(rawLine, (key, val) => {
-      if (key === '__proto__') {
-        throw new RomManifestError("Prohibited '__proto__' key in rom.jsonl", {
-          code: 'KB_ROM_MANIFEST_INVALID',
-        });
-      }
-      return val;
-    });
+    parsed = parseJsonObject(input, { maxBytes: ROM_MANIFEST_MAX_BYTES });
   } catch (err) {
-    if (err instanceof RomManifestError) throw err;
-    throw new RomManifestError(`rom.jsonl JSON syntax error: ${err.message}`, {
+    throw new RomManifestError(`rom.json validation failed: ${err.message}`, {
       code: 'KB_ROM_MANIFEST_INVALID',
       cause: err,
     });
   }
 
-  if (!isPlainObject(parsed)) {
-    throw new RomManifestError('rom.jsonl must contain a JSON object', {
-      code: 'KB_ROM_MANIFEST_INVALID',
-    });
-  }
+  const byteLength = Buffer.isBuffer(input) || input instanceof Uint8Array
+    ? input.byteLength
+    : Buffer.byteLength(input, 'utf8');
 
   assertNoProtoKeys(parsed);
   assertNoRomProseKeys(parsed);
@@ -170,7 +111,7 @@ export function parseRomManifest(input) {
   const result = validateSchema('rom', parsed);
   if (!result.ok) {
     const detail = result.errors.map((e) => `${e.path} ${e.message}`).join('; ');
-    throw new RomManifestError(`rom.jsonl schema validation failed: ${detail}`, {
+    throw new RomManifestError(`rom.json schema validation failed: ${detail}`, {
       code: 'KB_ROM_MANIFEST_INVALID',
       errors: result.errors,
     });
@@ -178,7 +119,7 @@ export function parseRomManifest(input) {
 
   return {
     manifest: deepFreezeClone(parsed),
-    byteLength: lineBytes,
+    byteLength,
   };
 }
 
@@ -198,15 +139,14 @@ export function serializeRomManifest(manifest) {
       errors: result.errors,
     });
   }
-  const encoded = `${JSON.stringify(manifest)}\n`;
-  const byteLength = Buffer.byteLength(encoded, 'utf8');
-  if (byteLength > ROM_MANIFEST_MAX_BYTES) {
+  try {
+    return serializeJsonObject(manifest, { maxBytes: ROM_MANIFEST_MAX_BYTES });
+  } catch (err) {
     throw new RomManifestError(
-      `Serialized rom.jsonl exceeds maximum size of ${ROM_MANIFEST_MAX_BYTES} UTF-8 bytes (got ${byteLength} bytes)`,
-      { code: 'KB_ROM_MANIFEST_INVALID' }
+      `Serialized rom.json failed validation: ${err.message}`,
+      { code: 'KB_ROM_MANIFEST_INVALID', cause: err }
     );
   }
-  return encoded;
 }
 
 export function loadRomManifest(packDir, opts = {}) {

@@ -49,8 +49,8 @@ function createRomPack(dir, { pack = {}, rom = {}, entries = [], romData = {} } 
   };
 
   fs.mkdirSync(path.join(dir, 'entries'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'pack.jsonl'), serializeJsonl([packManifest], { schema: 'pack' }), 'utf8');
-  fs.writeFileSync(path.join(dir, 'rom.jsonl'), serializeRomManifest(romManifest), 'utf8');
+  fs.writeFileSync(path.join(dir, 'pack.json'), serializeJsonl([packManifest], { schema: 'pack' }), 'utf8');
+  fs.writeFileSync(path.join(dir, 'rom.json'), serializeRomManifest(romManifest), 'utf8');
 
   const entryList =
     entries.length > 0
@@ -113,7 +113,7 @@ describe('PA-069: ROM mount/unmount lifecycle, containment, trust ceiling, secre
       assert.deepEqual(mounted.romDataFiles, ['rom-data/recorder-provenance.jsonl']);
       assert.equal(registry.has('recorder'), true);
 
-      // Register as static-fs source and confirm listBatteries discovers sibling rom.jsonl
+      // Register as static-fs source and confirm listBatteries discovers sibling rom.json
       upsertSource(
         {
           id: 'recorder-src',
@@ -128,7 +128,7 @@ describe('PA-069: ROM mount/unmount lifecycle, containment, trust ceiling, secre
       );
       const batteries = listBatteries({ home: kbHome });
       const rec = batteries.find((b) => b.battery === 'recorder');
-      assert.ok(rec, 'listBatteries must discover sibling rom.jsonl');
+      assert.ok(rec, 'listBatteries must discover sibling rom.json');
       assert.equal(rec.romId, 'recorder');
       assert.equal(rec.rom.packId, 'recorder-pack');
       assert.equal(rec.rom.maxTrust, 'project');
@@ -137,14 +137,14 @@ describe('PA-069: ROM mount/unmount lifecycle, containment, trust ceiling, secre
       const unmounted = unmountRom('recorder', { registry });
       assert.equal(unmounted.unmounted, true);
       assert.equal(registry.has('recorder'), false);
-      assert.equal(fs.existsSync(path.join(packDir, 'rom.jsonl')), true);
+      assert.equal(fs.existsSync(path.join(packDir, 'rom.json')), true);
       assert.equal(fs.existsSync(path.join(packDir, 'rom-data', 'recorder-provenance.jsonl')), true);
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
   });
 
-  it('SEC-ROM-04: rejects symlinks on packDir, pack.jsonl, rom.jsonl, rom-data/, and entries with KB_SYMLINK_REJECTED', () => {
+  it('SEC-ROM-04: rejects symlinks on packDir, pack.json, rom.json, rom-data/, and entries with KB_SYMLINK_REJECTED', () => {
     if (process.platform === 'win32') return;
     const base = makeTempDir();
     const realPack = path.join(base, 'real-pack');
@@ -197,11 +197,11 @@ describe('PA-069: ROM mount/unmount lifecycle, containment, trust ceiling, secre
       );
 
       for (const badRel of [
-        '../pack.jsonl',
+        '../pack.json',
         'entries/welcome.md',
-        'rom-data/../pack.jsonl',
+        'rom-data/../pack.json',
         '/etc/passwd',
-        'rom-data/sub/../../pack.jsonl',
+        'rom-data/sub/../../pack.json',
       ]) {
         assert.throws(
           () => resolveRomDataPath(outsidePack, badRel),
@@ -262,7 +262,7 @@ describe('PA-069: ROM mount/unmount lifecycle, containment, trust ceiling, secre
         (err) => err instanceof RomMountError && err.code === 'KB_HEADER_PACK_MISMATCH'
       );
 
-      // Mismatch between rom.jsonl packId and pack.jsonl packId
+      // Mismatch between rom.json packId and pack.json packId
       const mismatchDir = path.join(base, 'mismatch-pack');
       fs.mkdirSync(mismatchDir, { recursive: true });
       createRomPack(mismatchDir, {

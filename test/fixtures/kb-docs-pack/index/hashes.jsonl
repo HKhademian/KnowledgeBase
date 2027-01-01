@@ -1,0 +1,4 @@
+{"id":"kb-docs/agent-instructions","sha256":"8fadb2079fe236e373b9f199fd0f28626efc5b874719fbb330065ba5d00ee4f4","byteLength":1312,"headerBytes":249}
+{"id":"kb-docs/locks","sha256":"fd616889181090521f52f2afda86f52f2cfaf39e28106472720054d3388d9ced","byteLength":874,"headerBytes":236}
+{"id":"kb-docs/readme","sha256":"3f4677673d69eb2ed904673588246aae7ba78e866d6b6ef6e76f96ce6eb88ac3","byteLength":367,"headerBytes":210}
+{"id":"kb-docs/skill","sha256":"5b6719d93c8e4cc49677235bbc87fba52e27e9f5b0012cf79e7a985699ac0efc","byteLength":898,"headerBytes":234}

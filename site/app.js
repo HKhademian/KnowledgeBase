@@ -237,11 +237,13 @@
     });
     try {
       const [pR, eR, tR] = await Promise.all([
-        fetch(`${KB}/pack.jsonl`), fetch(`${KB}/index/entries.jsonl`), fetch(`${KB}/index/tags.jsonl`),
+        fetch(`${KB}/pack.json`), fetch(`${KB}/index/entries.jsonl`), fetch(`${KB}/index/tags.jsonl`),
       ]);
       if (!pR.ok || !eR.ok || !tR.ok) throw new Error('index fetch failed');
-      const [pRows, eRows, tRows] = await Promise.all([pR, eR, tR].map((r) => r.text().then(parseJsonl)));
-      S.pack = pRows[0] || null; S.entries = eRows; S.allTags = tRows;
+      const [packObj, eRows, tRows] = await Promise.all([
+        pR.json(), eR.text().then(parseJsonl), tR.text().then(parseJsonl),
+      ]);
+      S.pack = packObj || null; S.entries = eRows; S.allTags = tRows;
       for (const r of tRows) for (const id of r.ids || []) (S.tags.get(id) || S.tags.set(id, []).get(id)).push(r.tag);
       if (S.pack) meta.textContent = `${S.pack.packId} version ${S.pack.version} (${S.pack.trust} trust, ${S.entries.length} entries)`;
       renderTags(); renderList();

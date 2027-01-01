@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
+import { parseJsonObject, serializeJsonObject } from '../core/json.mjs';
 import { assertValidSchema, validateSchema } from '../core/schemas.mjs';
 import { assertSafeRelativePosixPath } from '../drivers/normalize.mjs';
 import { removeMirrorSafely } from '../security/mirror-guard.mjs';
@@ -18,7 +18,7 @@ export const CATALOG_FINDING_CODES = Object.freeze([
   'stale_head',
 ]);
 
-const CATALOG_FILE = 'catalog.jsonl';
+const CATALOG_FILE = 'catalog.json';
 const CATALOG_LOCK_FILE = '.catalog.lock';
 const ACTIVE_HEAD_FILE = 'catalog-head.json';
 const SHA_RE = /^[0-9a-f]{40,64}$/i;
@@ -123,17 +123,19 @@ export function readCatalog(catalogDir, opts = {}) {
   const filePath = path.join(realDir, CATALOG_FILE);
   const stat = fsImpl.lstatSync(filePath);
   if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new CatalogError('catalog.jsonl must be a regular non-symlink file', {
+    throw new CatalogError('catalog.json must be a regular non-symlink file', {
       code: 'KB_SYMLINK_REJECTED',
     });
   }
-  const rows = parseJsonl(fsImpl.readFileSync(filePath), { schema: 'catalog' });
-  if (rows.length !== 1) {
-    throw new CatalogError(`catalog.jsonl must contain exactly 1 record (got ${rows.length})`, {
+  try {
+    return parseJsonObject(fsImpl.readFileSync(filePath), { schema: 'catalog' });
+  } catch (err) {
+    if (err?.code === 'KB_VALIDATION_ERROR') throw err;
+    throw new CatalogError(`catalog.json must contain a valid JSON object: ${err.message}`, {
       code: 'KB_CATALOG_INVALID',
+      cause: err,
     });
   }
-  return rows[0];
 }
 
 export function writeCatalogAtomic(catalogDir, catalogObj, opts = {}) {
@@ -144,7 +146,7 @@ export function writeCatalogAtomic(catalogDir, catalogObj, opts = {}) {
   try {
     const stat = fsImpl.lstatSync(filePath);
     if (stat.isSymbolicLink()) {
-      throw new CatalogError('Refusing to overwrite symlinked catalog.jsonl', {
+      throw new CatalogError('Refusing to overwrite symlinked catalog.json', {
         code: 'KB_SYMLINK_REJECTED',
       });
     }
@@ -152,7 +154,7 @@ export function writeCatalogAtomic(catalogDir, catalogObj, opts = {}) {
     if (err instanceof CatalogError) throw err;
     if (!err || err.code !== 'ENOENT') throw err;
   }
-  const serialized = serializeJsonl([catalogObj], { schema: 'catalog' });
+  const serialized = serializeJsonObject(catalogObj, { schema: 'catalog' });
   writeFileFsyncRename(filePath, serialized, fsImpl);
   return { path: filePath, catalog: catalogObj };
 }
@@ -603,23 +605,26 @@ export function validatePackReadOnly(packDir, opts = {}) {
     );
   }
 
-  const manifestPath = path.join(realRoot, 'pack.jsonl');
+  const manifestPath = path.join(realRoot, 'pack.json');
   const mStat = fsImpl.lstatSync(manifestPath);
   if (mStat.isSymbolicLink() || !mStat.isFile()) {
-    throw new CatalogError('pack.jsonl must be a regular non-symlink file', {
+    throw new CatalogError('pack.json must be a regular non-symlink file', {
       code: 'KB_SYMLINK_REJECTED',
     });
   }
-  const manifestRows = parseJsonl(fsImpl.readFileSync(manifestPath), { schema: 'pack' });
-  if (manifestRows.length !== 1) {
-    throw new CatalogError('pack.jsonl must contain exactly 1 record', {
+  let manifest;
+  try {
+    manifest = parseJsonObject(fsImpl.readFileSync(manifestPath), { schema: 'pack' });
+  } catch (err) {
+    if (err?.code === 'KB_VALIDATION_ERROR') throw err;
+    throw new CatalogError(`pack.json must contain a valid JSON object: ${err.message}`, {
       code: 'KB_PACK_MANIFEST_INVALID',
+      cause: err,
     });
   }
-  const manifest = manifestRows[0];
   const trustCheck = validateSchema('pack', manifest);
   if (!trustCheck.ok) {
-    throw new CatalogError('pack.jsonl failed schema validation', {
+    throw new CatalogError('pack.json failed schema validation', {
       code: 'KB_VALIDATION_ERROR',
     });
   }

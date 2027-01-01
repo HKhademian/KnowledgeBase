@@ -1,18 +1,26 @@
 <!-- kb: {"id":"kb-public/pack-format","title":"Pack Format","category":"specification","tags":["pack","jsonl","markdown","index"],"phrases":["markdown only prose","line 1 header","derived index"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/kb-uri"},{"rel":"see_also","target":"kb://entry/kb-public/overview"}]} -->
 # Pack Format
 
-A KnowledgeBase pack is a directory containing a `pack.jsonl` manifest, UTF-8 Markdown files with LF line endings, optional sidecar files, and a generated `index/` directory.
+A KnowledgeBase pack is a directory containing a `pack.json` manifest, UTF-8 Markdown files with LF line endings, optional sidecar files, and a generated `index/` directory.
 
 ## Prose Stays in Markdown
 
 Human-readable prose belongs only in `.md` files. JSON and JSONL files reject prose keys (`body`, `bodyMd`, `content`, `description`, `summary`, `notes`, `abstract`, `excerpt`, `snippet`, `text`, `reason`) and multi-line strings.
 
-## Pack Manifest (`pack.jsonl`)
+## Pack Manifest (`pack.json`)
 
-`pack.jsonl` contains exactly one single-line JSON object:
+`pack.json` is a UTF-8 LF JSON object, formatted with 2-space indentation when written by `kb`:
 
 ```json
-{"schemaVersion":1,"packId":"kb-public","title":"KnowledgeBase Public Documentation","version":"0.1.0","trust":"official","entryCount":9,"updatedAt":"2027-01-01T00:00:00Z"}
+{
+  "schemaVersion": 1,
+  "packId": "kb-public",
+  "title": "KnowledgeBase Public Documentation",
+  "version": "0.1.0",
+  "trust": "official",
+  "entryCount": 9,
+  "updatedAt": "2027-01-01T00:00:00Z"
+}
 ```
 
 ## Line-1 JSON Header

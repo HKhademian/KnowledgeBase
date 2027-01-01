@@ -122,7 +122,7 @@ export function createFixturePack(packDir, { packId = 'fixture-pack', title = 'F
     entryCount: docs.length,
     updatedAt: '2026-12-30T10:00:00Z',
   };
-  fs.writeFileSync(path.join(packDir, 'pack.jsonl'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
+  fs.writeFileSync(path.join(packDir, 'pack.json'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
   for (const doc of docs) {
     const abs = path.join(packDir, ...doc.relPath.split('/'));
     fs.mkdirSync(path.dirname(abs), { recursive: true });

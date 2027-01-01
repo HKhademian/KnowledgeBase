@@ -24,6 +24,7 @@ import {
   readDaemonConfig,
   writeDaemonMetadata,
 } from '../config/registries.mjs';
+import { parseJsonObject } from '../core/json.mjs';
 import { parseJsonl } from '../core/jsonl.mjs';
 import { queryPack } from '../pack/query.mjs';
 import { joinEntryRollups } from '../drivers/normalize.mjs';
@@ -895,20 +896,23 @@ function loadLeanPackIndexFromDir(packDir) {
     });
   }
 
-  const packFile = path.join(resolvedRoot, 'pack.jsonl');
+  const packFile = path.join(resolvedRoot, 'pack.json');
   const packStat = fs.lstatSync(packFile);
   if (packStat.isSymbolicLink() || !packStat.isFile()) {
-    throw new DaemonSecurityError('pack.jsonl must be a regular non-symlink file', {
+    throw new DaemonSecurityError('pack.json must be a regular non-symlink file', {
       code: 'KB_DAEMON_PACK_SYMLINK',
     });
   }
-  const packRows = parseJsonl(fs.readFileSync(packFile), { schema: 'pack' });
-  if (packRows.length !== 1) {
-    throw new DaemonRequestError('pack.jsonl must contain exactly 1 manifest row', {
+  let pack;
+  try {
+    pack = parseJsonObject(fs.readFileSync(packFile), { schema: 'pack' });
+  } catch (err) {
+    if (err?.code === 'KB_VALIDATION_ERROR') throw err;
+    throw new DaemonRequestError(`pack.json must contain a valid JSON object: ${err.message}`, {
       code: 'KB_DAEMON_INVALID_PACK_MANIFEST',
+      cause: err,
     });
   }
-  const pack = packRows[0];
 
   const indexDir = path.join(resolvedRoot, 'index');
   let entries = [];
@@ -1857,11 +1861,8 @@ export function createDaemonServer(opts = {}) {
       const metaStat = fs.lstatSync(resolvedMeta);
       if (!metaStat.isSymbolicLink() && metaStat.isFile()) {
         if (startedAtIso !== null) {
-          const rows = parseJsonl(fs.readFileSync(resolvedMeta, 'utf8'));
-          const row = rows[0];
+          const row = parseJsonObject(fs.readFileSync(resolvedMeta, 'utf8'));
           if (
-            rows.length === 1 &&
-            row &&
             row.instance === paths.instance &&
             row.pid === process.pid &&
             row.startedAt === startedAtIso

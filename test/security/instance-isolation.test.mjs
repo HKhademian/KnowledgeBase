@@ -132,7 +132,7 @@ test('instance-scoped sources.jsonl, endpoints.jsonl, and mirror trees are isola
   }
 });
 
-test('bindings.jsonl and daemon.config.jsonl enforce lstat symlink, UID, and 0600 mode hardening', () => {
+test('bindings.jsonl and daemon.config.json enforce lstat symlink, UID, and 0600 mode hardening', () => {
   if (process.platform === 'win32') return;
   const sb = makeSandbox();
   try {
@@ -168,7 +168,7 @@ test('bindings.jsonl and daemon.config.jsonl enforce lstat symlink, UID, and 060
     assert.throws(() => readBindings({ home: sb.home }), { code: 'KB_REGISTRY_SYMLINK' });
     fs.unlinkSync(bindingsPath);
 
-    // Per-instance daemon.config.jsonl hardening
+    // Per-instance daemon.config.json hardening
     const record = {
       schemaVersion: 1,
       instance: 'work',
@@ -392,6 +392,25 @@ test('daemon.json enforces lstat symlink/mode/UID hardening and instance equalit
       { code: 'KB_REGISTRY_MODE_INVALID' }
     );
     fs.chmodSync(metadataPath, 0o600);
+
+    // Pretty-printed daemon.json is accepted; trailing garbage and non-objects are rejected.
+    fs.writeFileSync(metadataPath, `${JSON.stringify(record, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.chmodSync(metadataPath, 0o600);
+    assert.equal(readDaemonMetadata({ home: sb.home, instance: 'work' }).pid, 4242);
+
+    fs.writeFileSync(metadataPath, `${JSON.stringify(record)}\n${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.chmodSync(metadataPath, 0o600);
+    assert.throws(
+      () => readDaemonMetadata({ home: sb.home, instance: 'work' }),
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
+
+    fs.writeFileSync(metadataPath, '[]\n', { encoding: 'utf8', mode: 0o600 });
+    fs.chmodSync(metadataPath, 0o600);
+    assert.throws(
+      () => readDaemonMetadata({ home: sb.home, instance: 'work' }),
+      { code: 'KB_REGISTRY_SCHEMA_INVALID' }
+    );
 
     // Foreign instance row is rejected even when schema-valid and 0600.
     fs.writeFileSync(

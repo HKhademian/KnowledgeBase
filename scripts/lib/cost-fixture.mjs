@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serializeLine1Header } from '../../src/core/header.mjs';
+import { serializeJsonObject } from '../../src/core/json.mjs';
 import { serializeJsonl } from '../../src/core/jsonl.mjs';
 import { buildPackIndexes } from '../../src/pack/indexer.mjs';
 
@@ -40,7 +41,7 @@ export function buildScaleFixture({ root = fs.mkdtempSync(path.join(os.tmpdir(),
       entryCount: SCALE_ENTRIES_PER_PACK,
       updatedAt: '2026-12-30T10:00:00Z',
     };
-    fs.writeFileSync(path.join(packDir, 'pack.jsonl'), serializeJsonl([manifest], { schema: 'pack' }), 'utf8');
+    fs.writeFileSync(path.join(packDir, 'pack.json'), serializeJsonObject(manifest, { schema: 'pack' }), 'utf8');
     for (let i = 0; i < SCALE_ENTRIES_PER_PACK; i += 1) {
       const slug = `entry-${String(i).padStart(3, '0')}`;
       const updatedAt = new Date(Date.UTC(2026, 11, 30, 10, 0, 0) - i * 60000 - p * 600000).toISOString();

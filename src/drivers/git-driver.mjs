@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveAuth, tlsOptions } from '../core/constants.mjs';
 import { HEADER_LINE_REGEX, parseLine1Header, readEntryDocument, serializeLine1Header } from '../core/header.mjs';
+import { parseJsonObject, serializeJsonObject } from '../core/json.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
 import { verifyEntryDigest } from '../pack/byte-range.mjs';
@@ -45,7 +46,7 @@ const SAFE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const RESERVED_ENTRY_PATH_SEGMENTS = new Set([
   '.git',
   ['.git', 'modules'].join(''),
-  'pack.jsonl',
+  'pack.json',
   'repos.jsonl',
   'tombstones.jsonl',
   'index',
@@ -622,18 +623,21 @@ export function createGitDriver(source, opts = {}) {
   async function getManifest() {
     const repoDir = await ensureMirrorReady();
     const commitSha = await resolveCommitSha(repoDir);
-    const rawBuf = await readTreeFile(repoDir, commitSha, 'pack.jsonl', { optional: false });
-    const rows = parseJsonl(rawBuf, { schema: 'pack' });
-    if (rows.length !== 1) {
-      throw new DriverError(`pack.jsonl must contain exactly 1 manifest row (got ${rows.length})`, {
+    const rawBuf = await readTreeFile(repoDir, commitSha, 'pack.json', { optional: false });
+    let manifest;
+    try {
+      manifest = parseJsonObject(rawBuf, { schema: 'pack' });
+    } catch (err) {
+      if (err?.code === 'KB_VALIDATION_ERROR') throw err;
+      throw new DriverError(`pack.json must contain a valid JSON object: ${err.message}`, {
         code: 'KB_PACK_MANIFEST_INVALID',
         statusCode: 500,
+        cause: err,
       });
     }
-    const manifest = rows[0];
     if (normalizedSource.packId !== undefined && manifest.packId !== normalizedSource.packId) {
       throw new DriverError(
-        `pack.jsonl packId '${manifest.packId}' does not match source.packId '${normalizedSource.packId}'`,
+        `pack.json packId '${manifest.packId}' does not match source.packId '${normalizedSource.packId}'`,
         { code: 'KB_ENTRY_NAMESPACE_MISMATCH', statusCode: 400 }
       );
     }
@@ -643,15 +647,18 @@ export function createGitDriver(source, opts = {}) {
   async function getHead() {
     const repoDir = await ensureMirrorReady();
     const commitSha = await resolveCommitSha(repoDir);
-    const rawBuf = await readTreeFile(repoDir, commitSha, 'pack.jsonl', { optional: false });
-    const rows = parseJsonl(rawBuf, { schema: 'pack' });
-    if (rows.length !== 1) {
-      throw new DriverError(`pack.jsonl must contain exactly 1 manifest row (got ${rows.length})`, {
+    const rawBuf = await readTreeFile(repoDir, commitSha, 'pack.json', { optional: false });
+    let manifest;
+    try {
+      manifest = parseJsonObject(rawBuf, { schema: 'pack' });
+    } catch (err) {
+      if (err?.code === 'KB_VALIDATION_ERROR') throw err;
+      throw new DriverError(`pack.json must contain a valid JSON object: ${err.message}`, {
         code: 'KB_PACK_MANIFEST_INVALID',
         statusCode: 500,
+        cause: err,
       });
     }
-    const manifest = rows[0];
     const effective = effectiveTrust(normalizedSource.trust, manifest.trust);
     const sourceKey = normalizedSource.id ?? manifest.packId;
 
@@ -774,8 +781,8 @@ export function createGitDriver(source, opts = {}) {
 
     const repoDir = await ensureMirrorReady();
     const commitSha = await resolveCommitSha(repoDir);
-    const rawPackBuf = await readTreeFile(repoDir, commitSha, 'pack.jsonl', { optional: false });
-    const manifest = parseJsonl(rawPackBuf, { schema: 'pack' })[0];
+    const rawPackBuf = await readTreeFile(repoDir, commitSha, 'pack.json', { optional: false });
+    const manifest = parseJsonObject(rawPackBuf, { schema: 'pack' });
     const packId = manifest.packId;
     const effective = effectiveTrust(normalizedSource.trust, manifest.trust);
     const sourceId = normalizedSource.id ?? packId;
@@ -854,8 +861,8 @@ export function createGitDriver(source, opts = {}) {
 
     const repoDir = await ensureMirrorReady();
     const commitSha = await resolveCommitSha(repoDir);
-    const rawPackBuf = await readTreeFile(repoDir, commitSha, 'pack.jsonl', { optional: false });
-    const manifest = parseJsonl(rawPackBuf, { schema: 'pack' })[0];
+    const rawPackBuf = await readTreeFile(repoDir, commitSha, 'pack.json', { optional: false });
+    const manifest = parseJsonObject(rawPackBuf, { schema: 'pack' });
     const packId = manifest.packId;
     const effective = effectiveTrust(normalizedSource.trust, manifest.trust);
     const sourceId = normalizedSource.id ?? packId;
@@ -1222,8 +1229,8 @@ export function createGitDriver(source, opts = {}) {
           updatedAt: headerCandidate.updatedAt,
         };
         assertValidSchema('pack', nextManifest);
-        const packPath = assertRepoPathContained(workDir, 'pack.jsonl').realPath;
-        fs.writeFileSync(packPath, serializeJsonl([nextManifest], { schema: 'pack' }), 'utf8');
+        const packPath = assertRepoPathContained(workDir, 'pack.json').realPath;
+        fs.writeFileSync(packPath, serializeJsonObject(nextManifest, { schema: 'pack' }), 'utf8');
         buildPackIndexes(workDir, { write: true });
         return { packId, entryId: rawMeta.id, path: relPath };
       },
@@ -1364,8 +1371,8 @@ export function createGitDriver(source, opts = {}) {
           updatedAt: pinnedDeletedAt,
         };
         assertValidSchema('pack', nextManifest);
-        const packPath = assertRepoPathContained(workDir, 'pack.jsonl').realPath;
-        fs.writeFileSync(packPath, serializeJsonl([nextManifest], { schema: 'pack' }), 'utf8');
+        const packPath = assertRepoPathContained(workDir, 'pack.json').realPath;
+        fs.writeFileSync(packPath, serializeJsonObject(nextManifest, { schema: 'pack' }), 'utf8');
         buildPackIndexes(workDir, { write: true });
         return { packId, entryId, tombstoned: true, tombstone: tombstoneRow };
       },

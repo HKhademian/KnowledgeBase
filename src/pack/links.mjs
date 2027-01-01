@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { HEADER_LINE_REGEX, parseLine1Header } from '../core/header.mjs';
+import { parseJsonObject } from '../core/json.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { scanMarkdown } from '../core/markdown-scan.mjs';
 import {
@@ -775,12 +776,8 @@ export function getOutboundLinks(links = [], sourceUri, opts = {}) {
 
 function collectPackState(packDir, fsImpl = fs) {
   const canonicalRoot = fsImpl.realpathSync(path.resolve(packDir));
-  const manifestPath = path.join(canonicalRoot, 'pack.jsonl');
-  const manifestRows = parseJsonl(fsImpl.readFileSync(manifestPath), { schema: 'pack' });
-  if (manifestRows.length !== 1) {
-    throw new Error(`pack.jsonl must contain exactly 1 record in ${packDir}`);
-  }
-  const manifest = manifestRows[0];
+  const manifestPath = path.join(canonicalRoot, 'pack.json');
+  const manifest = parseJsonObject(fsImpl.readFileSync(manifestPath), { schema: 'pack' });
   const packId = validatePackId(manifest.packId);
   const visibility = manifest.visibility ?? 'public';
 

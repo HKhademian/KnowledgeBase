@@ -43,7 +43,7 @@ function writeSyntheticPack(dir, overrides = {}) {
   };
 
   fs.writeFileSync(
-    path.join(dir, 'pack.jsonl'),
+    path.join(dir, 'pack.json'),
     serializeJsonl([packManifest], { schema: 'pack' }),
     'utf8'
   );
@@ -460,8 +460,8 @@ test('TC-P1-02: case-insensitive path collision detector catches file and direct
 });
 
 function assertExternalPackInvariants(fixtureDir) {
-  const packManifestPath = path.join(fixtureDir, 'pack.jsonl');
-  assert.equal(fs.existsSync(packManifestPath), true, 'Expected pack.jsonl in external pack fixture');
+  const packManifestPath = path.join(fixtureDir, 'pack.json');
+  assert.equal(fs.existsSync(packManifestPath), true, 'Expected pack.json in external pack fixture');
 
   const sourcePackBefore = fs.readFileSync(packManifestPath);
   const entriesIndexPath = path.join(fixtureDir, 'index', 'entries.jsonl');

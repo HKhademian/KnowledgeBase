@@ -206,9 +206,9 @@ describe('SEC-P1-02: KbSsrfGuard IP/host denylist, DNS rebinding, allowlist, red
     });
 
     const badSchemeUrls = [
-      'http://kb.example.com/pack.jsonl',
+      'http://kb.example.com/pack.json',
       'file:///etc/passwd',
-      'ftp://kb.example.com/pack.jsonl',
+      'ftp://kb.example.com/pack.json',
       'gopher://kb.example.com/1',
       'javascript:alert(1)',
       'data:text/plain,hello',
@@ -218,11 +218,11 @@ describe('SEC-P1-02: KbSsrfGuard IP/host denylist, DNS rebinding, allowlist, red
     }
 
     await assert.rejects(
-      () => guard.assertUrlAllowed('https://user:pass@kb.example.com/pack.jsonl'),
+      () => guard.assertUrlAllowed('https://user:pass@kb.example.com/pack.json'),
       { code: 'KB_SSRF_USERINFO' }
     );
     await assert.rejects(
-      () => guard.assertUrlAllowed('https://user@kb.example.com/pack.jsonl'),
+      () => guard.assertUrlAllowed('https://user@kb.example.com/pack.json'),
       { code: 'KB_SSRF_USERINFO' }
     );
 
@@ -231,7 +231,7 @@ describe('SEC-P1-02: KbSsrfGuard IP/host denylist, DNS rebinding, allowlist, red
       allowHttp: true,
       lookup: async () => [{ address: '93.184.216.34', family: 4 }],
     });
-    const ok = await httpGuard.assertUrlAllowed('http://kb.example.com/pack.jsonl');
+    const ok = await httpGuard.assertUrlAllowed('http://kb.example.com/pack.json');
     assert.equal(ok.origin, 'http://kb.example.com');
   });
 

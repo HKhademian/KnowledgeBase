@@ -1133,16 +1133,16 @@ const MAX_POINTER_MANIFEST_BYTES = 1024 * 1024;
 
 async function fetchPointerManifest(pointer) {
   if (/^https?:\/\//i.test(pointer)) {
-    const manifestUrl = pointer.endsWith('/bootstrap.jsonl')
+    const manifestUrl = pointer.endsWith('/bootstrap.json')
       ? pointer
-      : `${pointer.replace(/\/+$/, '')}/bootstrap.jsonl`;
+      : `${pointer.replace(/\/+$/, '')}/bootstrap.json`;
     const res = await fetch(manifestUrl, {
       method: 'GET',
       redirect: 'error',
-      headers: { accept: 'application/x-ndjson, text/plain, application/json' },
+      headers: { accept: 'application/json, text/plain' },
     });
     if (!res.ok) {
-      const err = new Error(`Failed to fetch bootstrap.jsonl from ${manifestUrl} (HTTP ${res.status})`);
+      const err = new Error(`Failed to fetch bootstrap.json from ${manifestUrl} (HTTP ${res.status})`);
       err.code = 'KB_BOOTSTRAP_FETCH_FAILED';
       throw err;
     }
@@ -2078,7 +2078,7 @@ async function cmdCatalogValidate(ctx, argv) {
   const catalogDir = path.resolve(args.dir);
   const res = validateCatalog(catalogDir);
   let links = null;
-  if (fs.existsSync(path.join(catalogDir, 'pack.jsonl'))) {
+  if (fs.existsSync(path.join(catalogDir, 'pack.json'))) {
     links = verifyLinks(catalogDir, {
       strict: args.strict === true,
       publicOnly: args['public-only'] === true,
@@ -2086,7 +2086,7 @@ async function cmdCatalogValidate(ctx, argv) {
     });
   }
   let rom = null;
-  const romFile = path.join(catalogDir, 'rom.jsonl');
+  const romFile = path.join(catalogDir, 'rom.json');
   if (fs.existsSync(romFile)) {
     try {
       const loaded = loadRomManifest(catalogDir);
@@ -2306,7 +2306,7 @@ async function cmdRomList(ctx, argv) {
         });
       }
     } catch {
-      // Skip invalid or inaccessible sibling rom.jsonl during list
+      // Skip invalid or inaccessible sibling rom.json during list
     }
   }
   const payload = { kbHome: ctx.kbHome, registered, discovered };

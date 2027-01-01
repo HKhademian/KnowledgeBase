@@ -101,7 +101,7 @@ test('instance resolution selects default root layout and isolated named instanc
     assert.equal(work.instanceDir, path.join(path.resolve(kbHome), 'instances', 'work'));
     assert.equal(work.sourcesFile, path.join(work.instanceDir, 'sources.jsonl'));
     assert.equal(work.endpointsFile, path.join(work.instanceDir, 'endpoints.jsonl'));
-    assert.equal(work.configFile, path.join(work.instanceDir, 'daemon.config.jsonl'));
+    assert.equal(work.configFile, path.join(work.instanceDir, 'daemon.config.json'));
     assert.equal(work.metadataFile, path.join(work.instanceDir, 'daemon.json'));
     assert.equal(work.tokenFile, path.join(work.instanceDir, 'daemon.token'));
     assert.equal(work.pidFile, path.join(work.instanceDir, 'daemon.pid'));

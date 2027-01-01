@@ -146,7 +146,7 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
 
     try {
       fs.writeFileSync(
-        path.join(packDir, 'pack.jsonl'),
+        path.join(packDir, 'pack.json'),
         `${JSON.stringify({
           schemaVersion: 1,
           packId: 'sample',
@@ -278,7 +278,7 @@ describe('PA-055: kb doctor --fix per-case table and --pointer one-action bootst
           },
         ],
       };
-      fs.writeFileSync(path.join(pointerDir, 'bootstrap.jsonl'), `${JSON.stringify(manifest)}\n`, 'utf8');
+      fs.writeFileSync(path.join(pointerDir, 'bootstrap.json'), `${JSON.stringify(manifest)}\n`, 'utf8');
 
       const boot = await runKb([
         '--home',

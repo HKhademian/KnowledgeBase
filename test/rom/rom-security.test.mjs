@@ -54,7 +54,7 @@ function captureCli(argv, opts = {}) {
 }
 
 describe('PA-071: kb rom run hardening and SEC-ROM-03/06/09/10/11/12 negative suite', () => {
-  it('SEC-ROM-03: kb rom run ignores cwd, repo .kb/rom.jsonl, and PATH; only dispatches from user-owned roms.jsonl', async () => {
+  it('SEC-ROM-03: kb rom run ignores cwd, repo .kb/rom.json, and PATH; only dispatches from user-owned roms.jsonl', async () => {
     const base = makeTempDir();
     const kbHome = path.join(base, 'kb-home');
     const repoDir = path.join(base, 'repo');
@@ -63,9 +63,9 @@ describe('PA-071: kb rom run hardening and SEC-ROM-03/06/09/10/11/12 negative su
     fs.mkdirSync(path.join(repoDir, '.kb'), { recursive: true });
     fs.mkdirSync(fakePathDir, { recursive: true });
     try {
-      // Plant untrusted repo .kb/rom.jsonl and PATH binary
+      // Plant untrusted repo .kb/rom.json and PATH binary
       fs.writeFileSync(
-        path.join(repoDir, '.kb', 'rom.jsonl'),
+        path.join(repoDir, '.kb', 'rom.json'),
         serializeRomManifest({
           schemaVersion: 1,
           romId: 'evil',
@@ -233,7 +233,7 @@ describe('PA-071: kb rom run hardening and SEC-ROM-03/06/09/10/11/12 negative su
         updatedAt: VALID_ISO,
       };
       fs.writeFileSync(
-        path.join(packDir, 'pack.jsonl'),
+        path.join(packDir, 'pack.json'),
         serializeJsonl([packManifest], { schema: 'pack' }),
         'utf8'
       );
@@ -308,9 +308,9 @@ describe('PA-071: kb rom run hardening and SEC-ROM-03/06/09/10/11/12 negative su
     fs.mkdirSync(kbHome, { recursive: true, mode: 0o700 });
     fs.mkdirSync(packDir, { recursive: true });
     try {
-      // Valid rom.jsonl passes kb rom validate
+      // Valid rom.json passes kb rom validate
       fs.writeFileSync(
-        path.join(packDir, 'rom.jsonl'),
+        path.join(packDir, 'rom.json'),
         serializeRomManifest({
           schemaVersion: 1,
           romId: 'recorder',
@@ -324,9 +324,9 @@ describe('PA-071: kb rom run hardening and SEC-ROM-03/06/09/10/11/12 negative su
       assert.equal(okRes.code, 0);
       assert.equal(JSON.parse(okRes.stdout).ok, true);
 
-      // Invalid rom.jsonl with prose fails kb rom validate
+      // Invalid rom.json with prose fails kb rom validate
       fs.writeFileSync(
-        path.join(packDir, 'rom.jsonl'),
+        path.join(packDir, 'rom.json'),
         `${JSON.stringify({
           schemaVersion: 1,
           romId: 'recorder',

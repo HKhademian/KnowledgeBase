@@ -343,7 +343,7 @@ describe('PA-029 & PA-030: Templates parity and 12-point kb doctor (TC-P1-08)', 
 
       fs.writeFileSync(
         path.join(env.repoRoot, '.gitattributes'),
-        '* text=auto eol=lf\npack.jsonl merge=union\n',
+        '* text=auto eol=lf\npack.json merge=union\n',
         'utf8'
       );
       const f03b = await checkDoc03GitattributesHygiene({ repoRoot: env.repoRoot });

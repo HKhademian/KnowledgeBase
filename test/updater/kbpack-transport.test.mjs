@@ -56,7 +56,7 @@ function createLoopbackGuard(allowedOrigin) {
 test('PA-078: opt-in derived index/*.jsonl.gz emission and static-http Content-Encoding br|gzip consumption', async () => {
   await withTempDir('kb-e2-gz-', async (packDir) => {
     fs.writeFileSync(
-      path.join(packDir, 'pack.jsonl'),
+      path.join(packDir, 'pack.json'),
       serializeJsonl([
         {
           schemaVersion: 1,
@@ -101,8 +101,8 @@ test('PA-078: opt-in derived index/*.jsonl.gz emission and static-http Content-E
     // Serve only .jsonl.gz fallback + br/gzip Content-Encoding over HTTP
     const server = http.createServer((req, res) => {
       const rel = decodeURIComponent((req.url ?? '/').replace(/^\/+/, ''));
-      if (rel === 'pack.jsonl') {
-        const br = zlib.brotliCompressSync(fs.readFileSync(path.join(packDir, 'pack.jsonl')));
+      if (rel === 'pack.json') {
+        const br = zlib.brotliCompressSync(fs.readFileSync(path.join(packDir, 'pack.json')));
         res.writeHead(200, { 'Content-Encoding': 'br', 'Content-Length': String(br.byteLength) });
         res.end(br);
         return;
@@ -160,7 +160,7 @@ test('PA-078: pure-Node .kbpack container matches release-bundle canonical sha25
   await withTempDir('kb-kbpack-', (dir) => {
     const files = [
       { path: 'bin/kb.mjs', content: `export const msg = '${'hello world '.repeat(200)}';\n` },
-      { path: 'pack.jsonl', content: '{"schemaVersion":1}\n' },
+      { path: 'pack.json', content: '{"schemaVersion":1}\n' },
     ];
     const relBundle = buildReleaseBundle({
       version: '1.2.3',
