@@ -67,14 +67,37 @@ function lstatOptional(filePath) {
   }
 }
 
-function readPidFileSafe(filePath, { uid, checkPosix } = {}) {
-  const stat = lstatOptional(filePath);
+function isTransientWin32DeleteError(err, platform) {
+  return platform === 'win32' && Boolean(err && (err.code === 'EBUSY' || err.code === 'EPERM'));
+}
+
+function readPidFileSafe(filePath, { uid, checkPosix, platform = process.platform } = {}) {
+  let stat;
+  try {
+    stat = lstatOptional(filePath);
+  } catch (err) {
+    if (isTransientWin32DeleteError(err, platform)) {
+      return { exists: true, invalid: true, busy: true, pid: null };
+    }
+    throw err;
+  }
   if (stat === null) return { exists: false, pid: null };
   if (stat.isSymbolicLink() || !stat.isFile()) return { exists: true, invalid: true, pid: null };
   if (checkPosix && uid !== undefined && stat.uid !== uid) {
     return { exists: true, invalid: true, pid: null };
   }
-  const raw = fs.readFileSync(path.resolve(filePath), 'utf8').trim();
+  let raw;
+  try {
+    raw = fs.readFileSync(path.resolve(filePath), 'utf8').trim();
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { exists: false, pid: null };
+    }
+    if (isTransientWin32DeleteError(err, platform)) {
+      return { exists: true, invalid: true, busy: true, pid: null };
+    }
+    throw err;
+  }
   const pid = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : null;
   return { exists: true, pid: Number.isInteger(pid) ? pid : null };
 }
@@ -278,6 +301,10 @@ export async function pruneStaleDaemons(opts = {}) {
 
         if (!socketLive) {
           const pidInfo = readPidFileSafe(paths.pidFile, { uid, checkPosix });
+          if (pidInfo.busy) {
+            skipped.push({ instance: name, socketPath: paths.socketPath, reason: 'pid_busy' });
+            continue;
+          }
           const pidAlive = pidInfo.pid !== null && defaultIsPidAlive(pidInfo.pid);
           if (!pidAlive) {
             for (const [label, filePath] of [
@@ -315,6 +342,10 @@ export async function pruneStaleDaemons(opts = {}) {
           skipped.push({ instance: name, socketPath: paths.socketPath, reason: `probe_${probe.code}` });
         } else {
           const pidInfo = readPidFileSafe(paths.pidFile, { uid, checkPosix });
+          if (pidInfo.busy) {
+            skipped.push({ instance: name, socketPath: paths.socketPath, reason: 'pid_busy' });
+            continue;
+          }
           const pidAlive = pidInfo.pid !== null && defaultIsPidAlive(pidInfo.pid);
           if (!pidAlive) {
             for (const filePath of [paths.pidFile, paths.tokenFile, paths.metadataFile]) {

@@ -27,6 +27,7 @@ import {
   getDaemonStatus,
   listDaemonInstances,
   pruneStaleDaemons,
+  readPidFileSafe,
 } from '../../src/daemon/registry.mjs';
 
 function makeSandbox() {
@@ -546,6 +547,78 @@ test('daemon start fails closed when daemon.json is a symlink and cleans up runt
     assert.equal(fs.existsSync(paths.tokenFile), false);
     assert.equal(fs.existsSync(paths.pidFile), false);
     assert.equal(fs.lstatSync(paths.metadataFile).isSymbolicLink(), true);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('readPidFileSafe tolerates concurrent unlink races and win32 delete-pending errors without weakening POSIX failures', (t) => {
+  const sb = makeSandbox();
+  try {
+    const pidFile = path.join(sb.root, 'daemon.pid');
+    fs.writeFileSync(pidFile, '12345\n', 'utf8');
+    const resolvedPid = path.resolve(pidFile);
+    const origReadFileSync = fs.readFileSync.bind(fs);
+    const origLstatSync = fs.lstatSync.bind(fs);
+
+    const makeErrno = (code) => Object.assign(new Error(`simulated ${code}`), { code });
+
+    // ENOENT between lstatSync and readFileSync (shutdown unlink race on any platform).
+    const readMock = t.mock.method(fs, 'readFileSync', (filePath, ...rest) => {
+      if (path.resolve(String(filePath)) === resolvedPid) {
+        throw makeErrno('ENOENT');
+      }
+      return origReadFileSync(filePath, ...rest);
+    });
+    assert.deepEqual(readPidFileSafe(pidFile, { uid: process.getuid?.() ?? 0, checkPosix: false }), {
+      exists: false,
+      pid: null,
+    });
+
+    // Windows DELETE_PENDING (EBUSY / EPERM) on readFileSync returns busy on win32, throws on POSIX.
+    readMock.mock.mockImplementation((filePath, ...rest) => {
+      if (path.resolve(String(filePath)) === resolvedPid) {
+        throw makeErrno('EPERM');
+      }
+      return origReadFileSync(filePath, ...rest);
+    });
+    assert.deepEqual(
+      readPidFileSafe(pidFile, { checkPosix: false, platform: 'win32' }),
+      { exists: true, invalid: true, busy: true, pid: null }
+    );
+    assert.throws(
+      () => readPidFileSafe(pidFile, { checkPosix: false, platform: 'linux' }),
+      (err) => err && err.code === 'EPERM'
+    );
+
+    // Non-transient EACCES still throws even on win32.
+    readMock.mock.mockImplementation((filePath, ...rest) => {
+      if (path.resolve(String(filePath)) === resolvedPid) {
+        throw makeErrno('EACCES');
+      }
+      return origReadFileSync(filePath, ...rest);
+    });
+    assert.throws(
+      () => readPidFileSafe(pidFile, { checkPosix: false, platform: 'win32' }),
+      (err) => err && err.code === 'EACCES'
+    );
+
+    // Windows DELETE_PENDING (EBUSY) on lstatSync returns busy on win32, throws on POSIX.
+    readMock.mock.restore();
+    t.mock.method(fs, 'lstatSync', (filePath, ...rest) => {
+      if (path.resolve(String(filePath)) === resolvedPid) {
+        throw makeErrno('EBUSY');
+      }
+      return origLstatSync(filePath, ...rest);
+    });
+    assert.deepEqual(
+      readPidFileSafe(pidFile, { checkPosix: false, platform: 'win32' }),
+      { exists: true, invalid: true, busy: true, pid: null }
+    );
+    assert.throws(
+      () => readPidFileSafe(pidFile, { checkPosix: false, platform: 'linux' }),
+      (err) => err && err.code === 'EBUSY'
+    );
   } finally {
     sb.cleanup();
   }

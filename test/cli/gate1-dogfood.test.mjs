@@ -165,7 +165,7 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
     );
 
     const search = await runKb(['--home', sandbox.kbHome, 'entry', 'search', 'microkernel', '--json']);
-    assert.equal(search.code, 0, search.stderr);
+    assert.equal(search.code, 0, search.stderr || search.stdout);
     const results = parseJson(search.stdout);
     assert.ok(
       results.entries.length > 0,
@@ -200,7 +200,7 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
 
   it('starts the daemon on the ephemeral tmpRoot, serves RAM-accelerated search, and stops cleanly', async () => {
     const start = await runKb(['--home', sandbox.kbHome, '--tmp-root', sandbox.tmpRoot, 'daemon', 'start', '--json']);
-    assert.equal(start.code, 0, start.stderr);
+    assert.equal(start.code, 0, start.stderr || start.stdout);
     assert.equal(parseJson(start.stdout).started, true);
     const expectedPaths = daemonPaths({ home: sandbox.kbHome, tmpRoot: sandbox.tmpRoot });
     if (process.platform !== 'win32') {
@@ -221,7 +221,7 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
       'microkernel',
       '--json',
     ]);
-    assert.equal(search.code, 0, search.stderr);
+    assert.equal(search.code, 0, search.stderr || search.stdout);
     const results = parseJson(search.stdout);
     assert.ok(
       results.entries.length > 0,
@@ -230,7 +230,7 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
     assert.equal(results.sources[0].via, 'daemon', 'static-fs search must be served by the RAM daemon when available');
 
     const stop = await runKb(['--home', sandbox.kbHome, '--tmp-root', sandbox.tmpRoot, 'daemon', 'stop', '--json']);
-    assert.equal(stop.code, 0, stop.stderr);
+    assert.equal(stop.code, 0, stop.stderr || stop.stdout);
     assert.equal(parseJson(stop.stdout).stopped, true);
 
     const fallback = await runKb([
@@ -243,7 +243,7 @@ describe('PA-037: Gate 1 dogfood — ephemeral KB_HOME + workspace doctor and po
       'microkernel',
       '--json',
     ]);
-    assert.equal(fallback.code, 0, fallback.stderr);
+    assert.equal(fallback.code, 0, fallback.stderr || fallback.stdout);
     assert.equal(parseJson(fallback.stdout).sources[0].via, 'driver');
   });
 
