@@ -29,6 +29,7 @@ export function scanMarkdown(text) {
   const lines = text.split('\n');
   const hasHeader = lines.length > 0 && HEADER_LINE_REGEX.test(lines[0]);
   const headings = [];
+  const bodyLines = [];
   const slugCounts = new Map();
   let fence = null;
   let inIndentedCode = false;
@@ -92,6 +93,7 @@ export function scanMarkdown(text) {
     }
 
     previousBlank = false;
+    bodyLines.push({ line: lineNumber, text: line });
     const headingMatch = ATX_HEADING_RE.exec(line);
     if (headingMatch) {
       const level = headingMatch[1].length;
@@ -108,6 +110,7 @@ export function scanMarkdown(text) {
     hasHeader,
     lines,
     headings,
+    bodyLines,
   };
 }
 

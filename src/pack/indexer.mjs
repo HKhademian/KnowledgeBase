@@ -6,7 +6,9 @@ import { parseLine1Header } from '../core/header.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { REPO_EDGE_SCHEMA, TOMBSTONE_SCHEMA } from '../core/schemas.mjs';
 import { canonicalizeRepoUri } from './discovery.mjs';
+import { collectLinksFromEntries, serializeLinks } from './links.mjs';
 import { canTombstone, normalizeTrust, validateEntryId, validatePackId } from './trust.mjs';
+import { KB_URI_MALFORMED, KB_URI_UNRESOLVABLE_ID, parseKbUri } from './uri.mjs';
 
 const REPO_EDGE_KEY_ORDER = Object.freeze(Object.keys(REPO_EDGE_SCHEMA.properties));
 const TOMBSTONE_KEY_ORDER = Object.freeze(Object.keys(TOMBSTONE_SCHEMA.properties));
@@ -407,6 +409,7 @@ export function buildPackIndexes(packDir, opts = {}) {
 
   const seenEntryIds = new Map();
   const entries = [];
+  const entryDocs = [];
   const categoryBuckets = new Map();
   const tagBuckets = new Map();
   const phraseBuckets = new Map();
@@ -419,6 +422,30 @@ export function buildPackIndexes(packDir, opts = {}) {
     const { header } = parseLine1Header(fileBuf, { packId });
     validateEntryId(packId, header.id);
 
+    // Index-time validation of header kb:// link targets (strict grammar, zero I/O).
+    if (opts.allowMalformedLinks !== true) {
+      const headerTargets = [];
+      if (Array.isArray(header.edges)) {
+        for (const edge of header.edges) headerTargets.push(edge?.target);
+      }
+      if (Array.isArray(header.refs)) {
+        for (const ref of header.refs) headerTargets.push(ref);
+      }
+      if (Array.isArray(header.supersedes)) {
+        for (const sup of header.supersedes) headerTargets.push(sup);
+      }
+      for (const target of headerTargets) {
+        try {
+          parseKbUri(target);
+        } catch (err) {
+          throw new PackIndexError(
+            `Invalid kb:// target '${String(target)}' in '${relPath}': ${err.message}`,
+            { code: err?.code ?? KB_URI_MALFORMED, cause: err }
+          );
+        }
+      }
+    }
+
     if (seenEntryIds.has(header.id)) {
       throw new PackIndexError(
         `Duplicate entry id '${header.id}' across '${seenEntryIds.get(header.id)}' and '${relPath}'`,
@@ -426,6 +453,14 @@ export function buildPackIndexes(packDir, opts = {}) {
       );
     }
     seenEntryIds.set(header.id, relPath);
+
+    entryDocs.push({
+      packId,
+      path: relPath,
+      entryId: header.id,
+      header,
+      text: fileBuf.toString('utf8'),
+    });
 
     const sortedTags = [...new Set(header.tags)].sort(compareCodeUnits);
     const sortedPhrases = [...new Set(header.phrases)].sort(compareCodeUnits);
@@ -518,12 +553,26 @@ export function buildPackIndexes(packDir, opts = {}) {
 
   const repos = readAndSortAuthoredRepos(canonicalRoot, fsImpl);
   const tombstones = readAndSortAuthoredTombstones(canonicalRoot, packId, packTrust, fsImpl);
+  const linkExtraction = collectLinksFromEntries(entryDocs);
+  const links = linkExtraction.links;
+
+  if (opts.strictLinks === true && linkExtraction.errors.length > 0) {
+    const first = linkExtraction.errors[0];
+    throw new PackIndexError(
+      `Invalid kb:// link in '${first.file ?? packId}': ${first.message}`,
+      { code: first.code ?? KB_URI_MALFORMED }
+    );
+  }
+  const linkDiagnostics = linkExtraction.diagnostics.filter(
+    (d) => d.code === KB_URI_UNRESOLVABLE_ID
+  );
 
   const serialized = {
     entries: serializeJsonl(entries, { schema: 'indexEntry' }),
     categories: serializeJsonl(categories, { schema: 'indexCategory' }),
     tags: serializeJsonl(tags, { schema: 'indexTag' }),
     phrases: serializeJsonl(phrases, { schema: 'indexPhrase' }),
+    links: serializeLinks(links),
     repos: serializeJsonl(repos, { schema: 'repoEdge' }),
     tombstones: serializeJsonl(tombstones, { schema: 'tombstone' }),
   };
@@ -534,6 +583,7 @@ export function buildPackIndexes(packDir, opts = {}) {
     categories: path.join(indexDir, 'categories.jsonl'),
     tags: path.join(indexDir, 'tags.jsonl'),
     phrases: path.join(indexDir, 'phrases.jsonl'),
+    links: path.join(indexDir, 'links.jsonl'),
     repos: path.join(indexDir, ROOT_REPOS_MANIFEST),
     tombstones: path.join(indexDir, ROOT_TOMBSTONES_MANIFEST),
   };
@@ -574,6 +624,7 @@ export function buildPackIndexes(packDir, opts = {}) {
     atomicWriteUtf8Lf(files.categories, serialized.categories, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.tags, serialized.tags, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.phrases, serialized.phrases, canonicalRoot, fsImpl);
+    atomicWriteUtf8Lf(files.links, serialized.links, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.repos, serialized.repos, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.tombstones, serialized.tombstones, canonicalRoot, fsImpl);
   }
@@ -586,6 +637,9 @@ export function buildPackIndexes(packDir, opts = {}) {
     categories,
     tags,
     phrases,
+    links,
+    linkErrors: linkExtraction.errors,
+    linkDiagnostics,
     repos,
     tombstones,
     serialized,

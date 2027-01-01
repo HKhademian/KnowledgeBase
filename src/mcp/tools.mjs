@@ -42,6 +42,7 @@ import {
 } from '../config/registries.mjs';
 import { wrapUntrustedEntry } from '../pack/envelope.mjs';
 import { buildPackIndexes } from '../pack/indexer.mjs';
+import { redactTargets, redactText } from '../pack/links.mjs';
 import {
   canTombstone,
   compareTrust,
@@ -192,6 +193,7 @@ export const CORE_MCP_TOOLS = Object.freeze([
       maxBytes: { type: 'integer', minimum: 1, maximum: KB_READ_MAX_BYTES },
       cursor: { type: 'string' },
       includeTombstoned: { type: 'boolean' },
+      publicOnly: { type: 'boolean' },
     },
     []
   ),
@@ -206,6 +208,7 @@ export const CORE_MCP_TOOLS = Object.freeze([
       lineRange: { type: 'string' },
       maxBytes: { type: 'integer', minimum: 1, maximum: KB_READ_MAX_BYTES },
       cursor: { type: 'string' },
+      publicOnly: { type: 'boolean' },
     },
     ['sourceId', 'entryId']
   ),
@@ -492,6 +495,26 @@ export function createCoreToolDispatcher(opts = {}) {
   });
   const kbHome = kbHomeOf(opts);
   const instance = opts.instance ?? 'default';
+  const defaultPublicOnly = opts.publicOnly === true;
+  const visibilityOptsFor = (publicOnly) => ({
+    publicOnly,
+    ...(opts.privateIds !== undefined ? { privateIds: opts.privateIds } : {}),
+    ...(opts.publicIds !== undefined ? { publicIds: opts.publicIds } : {}),
+    ...(opts.isPublicId !== undefined ? { isPublicId: opts.isPublicId } : {}),
+    ...(opts.titleMap !== undefined ? { titleMap: opts.titleMap } : {}),
+  });
+  const isEntryHidden = (entry, publicOnly) => {
+    if (!publicOnly) return false;
+    if (!entry) return false;
+    if (entry.visibility === 'private' || entry.visibility === 'internal') return true;
+    const id = entry.id ?? '';
+    if (typeof opts.isPublicId === 'function' && id && !opts.isPublicId(id)) return true;
+    if (opts.privateIds instanceof Set && opts.privateIds.has(id)) return true;
+    if (Array.isArray(opts.privateIds) && opts.privateIds.includes(id)) return true;
+    if (opts.publicIds instanceof Set && id && !opts.publicIds.has(id)) return true;
+    if (Array.isArray(opts.publicIds) && id && !opts.publicIds.includes(id)) return true;
+    return false;
+  };
   const wall =
     opts.wall ??
     new TokenWall({ store: opts.tokenStore ?? undefined, defaultTtlMs: opts.dryRunTtlMs });
@@ -645,6 +668,8 @@ export function createCoreToolDispatcher(opts = {}) {
 
   async function kb_search(args) {
     const req = normalizeSearchRequest(args);
+    const publicOnly = args.publicOnly === true || defaultPublicOnly;
+    const visOpts = visibilityOptsFor(publicOnly);
     const entries = [];
     const perSource = [];
     const errors = [];
@@ -655,14 +680,17 @@ export function createCoreToolDispatcher(opts = {}) {
         const driver = driverFor(source);
         const head = await driver.getHead();
         const res = await queryOneSource(source, req.query);
+        let sourceVisibleCount = 0;
         for (const entry of res.entries) {
+          if (isEntryHidden(entry, publicOnly)) continue;
+          sourceVisibleCount += 1;
           entries.push({ ...entry, sourceId: source.id, packId: entry.packId ?? source.packId ?? source.id });
         }
         revisionPairs.push([head?.packId ?? source.packId ?? source.id, head?.activeSha ?? 'unmounted']);
         perSource.push({
           sourceId: source.id,
           packId: res.entries[0]?.packId ?? source.packId ?? null,
-          total: res.total,
+          total: publicOnly ? sourceVisibleCount : res.total,
           via: res.via,
         });
       } catch (err) {
@@ -670,7 +698,7 @@ export function createCoreToolDispatcher(opts = {}) {
         errors.push({
           sourceId: source.id,
           code: typeof err?.code === 'string' ? err.code : 'KB_SOURCE_QUERY_FAILED',
-          message: String(err?.message ?? err),
+          message: publicOnly ? redactText(String(err?.message ?? err), visOpts) : String(err?.message ?? err),
         });
       }
     }
@@ -689,6 +717,7 @@ export function createCoreToolDispatcher(opts = {}) {
       sortOrder: req.sortOrder,
       fields: req.fields ?? [...LEAN_SEARCH_FIELDS],
       limit: req.limit,
+      ...(publicOnly ? { publicOnly: true } : {}),
     };
     const queryHash = computeQueryHash(normalizedForCursor, computeIndexRevision(revisionPairs));
     let after = null;
@@ -718,11 +747,12 @@ export function createCoreToolDispatcher(opts = {}) {
     let truncatedBy = page.truncatedBy;
     let payload = null;
     while (true) {
-      const rows = page.items.slice(0, kept).map((item) => item.row);
+      const rawRows = page.items.slice(0, kept).map((item) => item.row);
+      const rows = publicOnly ? redactText(redactTargets(rawRows, visOpts), visOpts) : rawRows;
       payload = {
         entries: rows,
         sources: perSource,
-        errors,
+        errors: publicOnly ? redactText(errors, visOpts) : errors,
         query: querySummary,
       };
       const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
@@ -823,8 +853,20 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_read(args) {
+    const publicOnly = args.publicOnly === true || defaultPublicOnly;
+    const visOpts = visibilityOptsFor(publicOnly);
     const source = requireSource(args.sourceId);
+    if (publicOnly && isEntryHidden({ id: args.entryId }, true)) {
+      throw new ToolError('Entry is not accessible under publicOnly visibility', {
+        code: 'KB_ENTRY_NOT_FOUND',
+      });
+    }
     const entry = await readEntryOrThrow(source, args.entryId);
+    if (publicOnly && isEntryHidden({ id: entry.id, visibility: entry.meta?.visibility }, true)) {
+      throw new ToolError('Entry is not accessible under publicOnly visibility', {
+        code: 'KB_ENTRY_NOT_FOUND',
+      });
+    }
     const modes = [
       args.outline === true ? 'outline' : null,
       args.section !== undefined ? 'section' : null,
@@ -941,12 +983,16 @@ export function createCoreToolDispatcher(opts = {}) {
         startCp = Number.isInteger(cursor.k.cp) && cursor.k.cp > 0 ? cursor.k.cp : 0;
       }
     }
-    const windowLines = startLine <= baseEndLine ? docLines.slice(startLine - 1, baseEndLine) : [];
-    if (windowLines.length > 0 && startCp > 0) {
-      windowLines[0] = Array.from(windowLines[0]).slice(startCp).join('');
+    const rawWindowLines = startLine <= baseEndLine ? docLines.slice(startLine - 1, baseEndLine) : [];
+    if (rawWindowLines.length > 0 && startCp > 0) {
+      rawWindowLines[0] = Array.from(rawWindowLines[0]).slice(startCp).join('');
     }
+    const windowLines = publicOnly ? rawWindowLines.map((line) => redactText(line, visOpts)) : rawWindowLines;
     const windowText = windowLines.join('\n');
     let fullPayload = readPayloadFor(entry, source, windowText);
+    if (publicOnly) {
+      fullPayload = { ...fullPayload, meta: redactText(fullPayload.meta, visOpts) };
+    }
     if (Buffer.byteLength(JSON.stringify(fullPayload), 'utf8') <= maxBytes) {
       attachEnvelopeMeta(fullPayload, { truncated: false, truncatedBy: null });
       return fullPayload;
@@ -1001,7 +1047,9 @@ export function createCoreToolDispatcher(opts = {}) {
         code: 'KB_INVALID_TOOL_ARGS',
       });
     }
-    const payload = readPayloadFor(entry, source, chunk);
+    const payload = publicOnly
+      ? { ...readPayloadFor(entry, source, chunk), meta: redactText(entry.meta, visOpts) }
+      : readPayloadFor(entry, source, chunk);
     const hasMore =
       (typeof consumed === 'number' && consumed <= baseEndLine) ||
       (isPlainObject(consumed) && consumed.line <= baseEndLine);

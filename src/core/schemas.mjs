@@ -56,6 +56,30 @@ export const TRANSPORTS = Object.freeze([
 
 export const SOURCE_MODES = Object.freeze(['ro', 'rw']);
 
+export const EDGE_RELATIONS = Object.freeze([
+  'supersedes',
+  'depends_on',
+  'relates_to',
+  'cites',
+  'see_also',
+]);
+
+export const ENTRY_EDGE_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/entryEdge',
+  type: 'object',
+  additionalProperties: false,
+  required: ['rel', 'target'],
+  properties: Object.freeze({
+    rel: Object.freeze({ type: 'string', enum: EDGE_RELATIONS }),
+    target: Object.freeze({
+      type: 'string',
+      minLength: 5,
+      maxLength: 512,
+      pattern: '^kb://',
+    }),
+  }),
+});
+
 export const BOOTSTRAP_OPERATIONS = Object.freeze([
   'register_source',
   'enable_pack',
@@ -142,15 +166,15 @@ export const HEADER_SCHEMA = Object.freeze({
     }),
     refs: Object.freeze({
       type: 'array',
-      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 512 }),
     }),
     edges: Object.freeze({
       type: 'array',
-      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+      items: ENTRY_EDGE_SCHEMA,
     }),
     supersedes: Object.freeze({
       type: 'array',
-      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 256 }),
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 512 }),
     }),
   }),
 });
@@ -850,6 +874,9 @@ function resolveSchema(schemaNameOrObj) {
     }
     if (schemaNameOrObj === 'bootstrapManifest') {
       return { name: 'bootstrapManifest', schema: BOOTSTRAP_MANIFEST_SCHEMA };
+    }
+    if (schemaNameOrObj === 'entryEdge') {
+      return { name: 'entryEdge', schema: ENTRY_EDGE_SCHEMA };
     }
     return { name: schemaNameOrObj, schema: null };
   }

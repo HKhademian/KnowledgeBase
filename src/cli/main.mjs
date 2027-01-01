@@ -58,6 +58,7 @@ import {
   validateCatalog,
 } from '../pack/catalog.mjs';
 import { buildPackIndexes } from '../pack/indexer.mjs';
+import { verifyLinks } from '../pack/links.mjs';
 import { pruneOrphanMirrors } from '../security/mirror-guard.mjs';
 import { buildEnvelopeMeta, envelopeMetaOf, approxTokens } from '../mcp/tools.mjs';
 
@@ -117,7 +118,7 @@ Commands:
   source pin <id> <ref> | source pin <id> --clear
   source toggle <id> <on|off>
   cache prune [--dry-run] [--json]
-  pack lint [--dir <pack> | --source <id>] [--json]
+  pack lint [--dir <pack> | --source <id>] [--strict] [--public-only] [--instance <name>] [--json]
   index rebuild [--dir <pack> | --source <id>] [--json]
   entry search <query> [--source <id>] [--category <c>] [--tag <t>]... [--phrase <p>]
              [--sort-by <key>] [--updated-after <ts>] [--updated-before <ts>]
@@ -2067,14 +2068,29 @@ async function cmdCatalogRemoveEdge(ctx, argv) {
 }
 
 async function cmdCatalogValidate(ctx, argv) {
-  const args = parseSubArgs(ctx, { positional: ['dir'], minPositional: 1 }, argv);
-  const res = validateCatalog(path.resolve(args.dir));
-  if (ctx.json) ctx.printJson(res);
-  else if (!ctx.quiet) {
-    ctx.print(`catalog validate ${res.catalogId}: ${res.ok ? 'OK' : `FAILED (${res.findings.length} finding(s))`}`);
-    for (const f of res.findings) ctx.print(`  [${f.code}] ${f.message}`);
+  const args = parseSubArgs(ctx, { boolean: ['strict', 'public-only'], positional: ['dir'], minPositional: 1 }, argv);
+  const catalogDir = path.resolve(args.dir);
+  const res = validateCatalog(catalogDir);
+  let links = null;
+  if (fs.existsSync(path.join(catalogDir, 'pack.jsonl'))) {
+    links = verifyLinks(catalogDir, {
+      strict: args.strict === true,
+      publicOnly: args['public-only'] === true,
+      currentInstance: ctx.instance,
+    });
   }
-  return res.ok ? 0 : ERROR_EXIT;
+  const ok = res.ok && (links === null || links.ok);
+  const out = links === null ? res : { ...res, ok, links: { ok: links.ok, counts: links.counts, results: links.results, diagnostics: links.diagnostics } };
+  if (ctx.json) ctx.printJson(out);
+  else if (!ctx.quiet) {
+    ctx.print(`catalog validate ${res.catalogId}: ${ok ? 'OK' : `FAILED (${res.findings.length} finding(s))`}`);
+    for (const f of res.findings) ctx.print(`  [${f.code}] ${f.message}`);
+    if (links) {
+      const c = links.counts;
+      ctx.print(`  links: resolved=${c.resolved} tombstoned=${c.tombstoned} unmounted=${c.unmounted} dangling=${c.dangling} unresolvable=${c.unresolvable}`);
+    }
+  }
+  return ok ? 0 : ERROR_EXIT;
 }
 
 async function cmdCatalogDiff(ctx, argv) {
@@ -2140,21 +2156,52 @@ function resolvePackDirOption(ctx, args) {
 }
 
 async function cmdPackLint(ctx, argv) {
-  const args = parseSubArgs(ctx, { string: ['dir', 'source'] }, argv);
+  const args = parseSubArgs(ctx, { string: ['dir', 'source'], boolean: ['strict', 'public-only'] }, argv);
   const packDir = resolvePackDirOption(ctx, args);
   const mod = await import('../../scripts/check-prose-in-json.mjs');
-  const result = mod.lintPack(packDir);
+  const proseResult = mod.lintPack(packDir);
+  const linkResult = verifyLinks(packDir, {
+    strict: args.strict === true,
+    publicOnly: args['public-only'] === true,
+    currentInstance: ctx.instance,
+  });
+  const ok = proseResult.ok && linkResult.ok;
+  const result = {
+    ...proseResult,
+    ok,
+    links: {
+      ok: linkResult.ok,
+      strict: linkResult.strict,
+      publicOnly: linkResult.publicOnly,
+      counts: linkResult.counts,
+      results: linkResult.results,
+      diagnostics: linkResult.diagnostics,
+    },
+  };
   if (ctx.json) {
     ctx.printJson(result);
   } else if (!ctx.quiet) {
-    if (result.ok) {
-      ctx.print(`pack lint: OK (${result.filesScanned} files, 0 findings)`);
+    const lc = linkResult.counts;
+    if (ok) {
+      ctx.print(
+        `pack lint: OK (${proseResult.filesScanned} files, 0 findings; links resolved=${lc.resolved} tombstoned=${lc.tombstoned} unmounted=${lc.unmounted} dangling=${lc.dangling})`
+      );
     } else {
-      ctx.print(`pack lint: FAILED (${result.findings.length} finding(s))`);
-      for (const f of result.findings) ctx.print(`  [${f.rule}] ${f.file} ${f.path}: ${f.message}`);
+      ctx.print(
+        `pack lint: FAILED (${proseResult.findings.length} finding(s); links dangling=${lc.dangling})`
+      );
+      for (const f of proseResult.findings) ctx.print(`  [${f.rule}] ${f.file} ${f.path}: ${f.message}`);
+      for (const item of linkResult.results) {
+        if (item.state === 'dangling') {
+          ctx.print(`  [${item.code ?? 'dangling'}] ${item.from}:${item.line} -> ${item.to}: ${item.message ?? 'dangling'}`);
+        }
+      }
+    }
+    for (const d of linkResult.diagnostics) {
+      ctx.print(`  [${d.code}] ${d.file ?? ''} ${d.entryId ?? ''}: ${d.message}`);
     }
   }
-  return result.ok ? 0 : ERROR_EXIT;
+  return ok ? 0 : ERROR_EXIT;
 }
 
 async function cmdIndexRebuild(ctx, argv) {
@@ -2169,10 +2216,11 @@ async function cmdIndexRebuild(ctx, argv) {
     categoryCount: built.categories.length,
     tagCount: built.tags.length,
     phraseCount: built.phrases.length,
+    linkCount: built.links.length,
   };
   if (ctx.json) ctx.printJson(result);
   else if (!ctx.quiet) {
-    ctx.print(`index rebuild: ${result.packId} entries=${result.entryCount} categories=${result.categoryCount} tags=${result.tagCount} phrases=${result.phraseCount}`);
+    ctx.print(`index rebuild: ${result.packId} entries=${result.entryCount} categories=${result.categoryCount} tags=${result.tagCount} phrases=${result.phraseCount} links=${result.linkCount}`);
   }
   return 0;
 }
@@ -2338,7 +2386,7 @@ export async function runCli(argv, opts = {}) {
         throw new UsageError('Usage: kb cache prune [--dry-run] [--json]');
       case 'pack':
         if (commandArgv[0] === 'lint') return await cmdPackLint(ctx, commandArgv.slice(1));
-        throw new UsageError('Usage: kb pack lint [--dir <pack> | --source <id>] [--json]');
+        throw new UsageError('Usage: kb pack lint [--dir <pack> | --source <id>] [--strict] [--public-only] [--json]');
       case 'index':
         if (commandArgv[0] === 'rebuild') return await cmdIndexRebuild(ctx, commandArgv.slice(1));
         throw new UsageError('Usage: kb index rebuild [--dir <pack> | --source <id>] [--json]');
