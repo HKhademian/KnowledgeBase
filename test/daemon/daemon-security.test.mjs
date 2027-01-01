@@ -673,6 +673,7 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
   });
   assert.equal(cmdSpec.options.shell, false);
   assert.equal(cmdSpec.options.windowsHide, true);
+  assert.deepEqual(cmdSpec.options.stdio, ['ignore', 'pipe', 'pipe']);
   assert.equal(cmdSpec.options.env.KB_PIPE_PATH, winPaths.pipePath);
   assert.ok(cmdSpec.args.includes('-NoProfile'));
   assert.ok(cmdSpec.args.includes('-NonInteractive'));
@@ -683,6 +684,7 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
   assert.equal(script.includes('[System.IO.Directory]::GetAccessControl'), false);
   assert.equal(script.includes('Get-Acl'), false);
   assert.ok(script.includes('System.IO.Pipes.NamedPipeClientStream'));
+  assert.ok(script.includes('PipeOptions]::Asynchronous'));
   assert.ok(script.includes('WindowsBuiltInRole]::Administrator'));
   assert.ok(script.includes('isElevatedAdmin = $isElevatedAdmin'));
   assert.ok(script.includes('.GetAccessControl()'));
@@ -709,6 +711,7 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
   });
   assert.equal(hardenCmd.options.shell, false);
   assert.equal(hardenCmd.options.windowsHide, true);
+  assert.deepEqual(hardenCmd.options.stdio, ['ignore', 'pipe', 'pipe']);
   assert.equal(hardenCmd.options.env.KB_PIPE_PATH, winPaths.pipePath);
   assert.equal(hardenCmd.options.env.KB_PIPE_ALLOW_SYSTEM, '1');
   assert.equal(hardenCmd.options.env.KB_PIPE_ALLOW_ADMINS, '1');
@@ -725,6 +728,8 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
   assert.ok(hardenScript.includes('DiscretionaryAcl'));
   assert.ok(hardenScript.includes('2147483652')); // DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION (0x80000004)
   assert.ok(hardenScript.includes('0x00060000')); // READ_CONTROL | WRITE_DAC
+  assert.ok(hardenScript.includes('0x40000000')); // FILE_FLAG_OVERLAPPED
+  assert.ok(hardenScript.includes('$e -ne 231')); // bounded retry on ERROR_PIPE_BUSY
   assert.ok(hardenScript.includes('ConvertTo-Json'));
   assert.equal((hardenScript.match(/\{/g) || []).length, (hardenScript.match(/\}/g) || []).length);
   assert.equal((hardenScript.match(/\(/g) || []).length, (hardenScript.match(/\)/g) || []).length);

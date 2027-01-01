@@ -23,6 +23,7 @@ jobs:
           - leg: windows
             os: windows-latest
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,7 +39,7 @@ jobs:
         run: node scripts/ci/probe-platform.mjs --leg ${{ matrix.leg }}
 
       - name: Run full test suite
-        run: node --test
+        run: node --test --test-timeout=60000
 
       - name: Run zero-leak and repository gates
         run: |
@@ -50,6 +51,7 @@ jobs:
   wsl2:
     name: Test (wsl2)
     runs-on: windows-latest
+    timeout-minutes: 8
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -96,6 +98,6 @@ jobs:
           } else {
             Write-Host "wsl2 probe: skipped (no WSL distribution installed on runner)"
           }
-          node --test test/ci/platform-matrix.test.mjs test/ci/cross-os-negative.test.mjs
+          node --test --test-timeout=60000 test/ci/platform-matrix.test.mjs test/ci/cross-os-negative.test.mjs
           npm run check:zero-leak
           npm run ci:gates

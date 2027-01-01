@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -13,6 +13,8 @@ export const WINDOWS_PIPE_ACL_EXEC_OPTIONS = Object.freeze({
   shell: false,
   windowsHide: true,
 });
+
+const MAX_PS_STDOUT_BYTES = 1024 * 1024;
 
 if (POSIX_SUN_PATH_MAX_BYTES !== MAX_UNIX_SOCKET_PATH_BYTES) {
   throw new Error('POSIX sun_path constant mismatch');
@@ -546,7 +548,7 @@ export function buildWindowsPipeAclCommand(pipePath, opts = {}) {
     '    if ($entry.Substring($entry.LastIndexOf(\'\\\') + 1) -eq $pipeName) { $found = $true; break }',
     '  }',
     '  if (-not $found) { @{ missing = $true } | ConvertTo-Json -Compress; exit 0 }',
-    '  $client = New-Object System.IO.Pipes.NamedPipeClientStream(\'.\', $pipeName, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::None)',
+    '  $client = New-Object System.IO.Pipes.NamedPipeClientStream(\'.\', $pipeName, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::Asynchronous)',
     '  try {',
     '    $client.Connect(2000)',
     '    $acl = $client.GetAccessControl()',
@@ -575,6 +577,7 @@ export function buildWindowsPipeAclCommand(pipePath, opts = {}) {
       ...WINDOWS_PIPE_ACL_EXEC_OPTIONS,
       encoding: 'utf8',
       timeout: 15000,
+      stdio: Object.freeze(['ignore', 'pipe', 'pipe']),
       env: { ...env, KB_PIPE_PATH: pipePath },
     }),
   });
@@ -631,8 +634,16 @@ export function buildWindowsPipeHardenCommand(pipePath, opts = {}) {
     '  if ($allowAdmins -and $isElevatedAdmin) { $dacl.AddAccess($allow, (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")), $full, $noneInh, $noneProp) }',
     '  $daclBytes = New-Object byte[] $dacl.BinaryLength',
     '  $dacl.GetBinaryForm($daclBytes, 0)',
-    '  $h = [KbPipeAcl]::CreateFileW($pipePath, 0x00060000, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)',
-    '  if ($h -eq [IntPtr]::Zero -or $h -eq ([IntPtr](-1))) { $e = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error(); @{ ok = $false; reason = "CreateFileW failed with Win32 error $e" } | ConvertTo-Json -Depth 5 -Compress; exit 0 }',
+    '  $h = [IntPtr]::Zero',
+    '  $e = 0',
+    '  for ($attempt = 0; $attempt -lt 6; $attempt++) {',
+    '    $h = [KbPipeAcl]::CreateFileW($pipePath, 0x00060000, 3, [IntPtr]::Zero, 3, 0x40000000, [IntPtr]::Zero)',
+    '    if ($h -ne [IntPtr]::Zero -and $h -ne ([IntPtr](-1))) { break }',
+    '    $e = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()',
+    '    if ($e -ne 231 -or $attempt -eq 5) { break }',
+    '    Start-Sleep -Milliseconds 100',
+    '  }',
+    '  if ($h -eq [IntPtr]::Zero -or $h -eq ([IntPtr](-1))) { @{ ok = $false; reason = "CreateFileW failed with Win32 error $e" } | ConvertTo-Json -Depth 5 -Compress; exit 0 }',
     '  try {',
     '    $rc = [KbPipeAcl]::SetSecurityInfo($h, 6, ([uint32]2147483652), [IntPtr]::Zero, [IntPtr]::Zero, $daclBytes, [IntPtr]::Zero)',
     '    if ($rc -ne 0) { @{ ok = $false; reason = "SetSecurityInfo failed with Win32 error $rc" } | ConvertTo-Json -Depth 5 -Compress; exit 0 }',
@@ -661,6 +672,7 @@ export function buildWindowsPipeHardenCommand(pipePath, opts = {}) {
       ...WINDOWS_PIPE_ACL_EXEC_OPTIONS,
       encoding: 'utf8',
       timeout: 15000,
+      stdio: Object.freeze(['ignore', 'pipe', 'pipe']),
       env: {
         ...baseEnv,
         KB_PIPE_PATH: pipePath,
@@ -690,6 +702,143 @@ function evaluateWindowsPipeHardenResult(pipePath, rawResult) {
   };
 }
 
+function runWindowsPowerShellCommand(cmd, { errorMessage, invalidJsonMessage }) {
+  // Spawn asynchronously with stdin ignored so Node's event loop stays alive while PowerShell
+  // connects to this process's own named pipe (preventing synchronous self-deadlock).
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timedOut = false;
+    let stdoutBytes = 0;
+    const stdoutChunks = [];
+    let child;
+    let timer = null;
+
+    const timeoutMs =
+      typeof cmd.options?.timeout === 'number' &&
+      Number.isFinite(cmd.options.timeout) &&
+      cmd.options.timeout > 0
+        ? cmd.options.timeout
+        : 15000;
+
+    const cleanupChild = () => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore if process already exited
+      }
+      try {
+        child.stdout?.destroy();
+      } catch {
+        // Ignore
+      }
+      try {
+        child.stderr?.destroy();
+      } catch {
+        // Ignore
+      }
+      try {
+        child.unref?.();
+      } catch {
+        // Ignore
+      }
+    };
+
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (err) reject(err);
+      else resolve(value);
+    };
+
+    try {
+      child = spawn(cmd.executable, cmd.args, {
+        ...WINDOWS_PIPE_ACL_EXEC_OPTIONS,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: cmd.options?.env,
+      });
+    } catch (err) {
+      finish(
+        new DaemonSecurityError(errorMessage, {
+          code: 'KB_DAEMON_PIPE_ACL_INVALID',
+          cause: err,
+        })
+      );
+      return;
+    }
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      // Tear down pipes immediately so a grandchild (e.g. csc.exe) holding inherited handles
+      // cannot keep this promise pending past the timeout.
+      cleanupChild();
+      finish(
+        new DaemonSecurityError(`${errorMessage} (timed out after ${timeoutMs} ms)`, {
+          code: 'KB_DAEMON_PIPE_ACL_INVALID',
+        })
+      );
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutBytes += buf.length;
+      if (stdoutBytes > MAX_PS_STDOUT_BYTES) {
+        cleanupChild();
+        finish(
+          new DaemonSecurityError(errorMessage, {
+            code: 'KB_DAEMON_PIPE_ACL_INVALID',
+          })
+        );
+        return;
+      }
+      stdoutChunks.push(buf);
+    });
+
+    // Drain stderr without retaining unbounded data so the child never stalls on a full pipe buffer.
+    child.stderr.on('data', () => {});
+
+    child.once('error', (err) => {
+      finish(
+        new DaemonSecurityError(errorMessage, {
+          code: 'KB_DAEMON_PIPE_ACL_INVALID',
+          cause: err,
+        })
+      );
+    });
+
+    child.once('close', (code, signal) => {
+      if (settled) return;
+      if (timedOut || code !== 0) {
+        const suffix = signal ? ` (signal ${signal})` : ` (exit ${String(code)})`;
+        finish(
+          new DaemonSecurityError(`${errorMessage}${suffix}`, {
+            code: 'KB_DAEMON_PIPE_ACL_INVALID',
+          })
+        );
+        return;
+      }
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8').trim();
+      let parsed;
+      try {
+        parsed = JSON.parse(stdout);
+      } catch (err) {
+        finish(
+          new DaemonSecurityError(invalidJsonMessage, {
+            code: 'KB_DAEMON_PIPE_ACL_INVALID',
+            cause: err,
+          })
+        );
+        return;
+      }
+      finish(null, parsed);
+    });
+  });
+}
+
 export function hardenWindowsPipeAcl(pipePath, opts = {}) {
   validateWindowsPipePath(pipePath);
   resolveSidOpt(opts.allowSystemSid, 'allowSystemSid');
@@ -712,27 +861,10 @@ export function hardenWindowsPipeAcl(pipePath, opts = {}) {
   }
 
   const cmd = buildWindowsPipeHardenCommand(pipePath, opts);
-  let stdout;
-  try {
-    stdout = execFileSync(cmd.executable, cmd.args, cmd.options);
-  } catch (err) {
-    throw new DaemonSecurityError('Failed to harden Windows Named Pipe ACL', {
-      code: 'KB_DAEMON_PIPE_ACL_INVALID',
-      cause: err,
-    });
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(String(stdout).trim());
-  } catch (err) {
-    throw new DaemonSecurityError('Invalid JSON output from Windows Named Pipe ACL hardening helper', {
-      code: 'KB_DAEMON_PIPE_ACL_INVALID',
-      cause: err,
-    });
-  }
-
-  return evaluateWindowsPipeHardenResult(pipePath, parsed);
+  return runWindowsPowerShellCommand(cmd, {
+    errorMessage: 'Failed to harden Windows Named Pipe ACL',
+    invalidJsonMessage: 'Invalid JSON output from Windows Named Pipe ACL hardening helper',
+  }).then((parsed) => evaluateWindowsPipeHardenResult(pipePath, parsed));
 }
 
 function evaluateWindowsPipeAclResult(pipePath, rawResult, opts = {}) {
@@ -896,27 +1028,10 @@ export function verifyWindowsPipeAcl(pipePath, opts = {}) {
   }
 
   const cmd = buildWindowsPipeAclCommand(pipePath, opts);
-  let stdout;
-  try {
-    stdout = execFileSync(cmd.executable, cmd.args, cmd.options);
-  } catch (err) {
-    throw new DaemonSecurityError('Failed to query Windows Named Pipe ACL', {
-      code: 'KB_DAEMON_PIPE_ACL_INVALID',
-      cause: err,
-    });
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(String(stdout).trim());
-  } catch (err) {
-    throw new DaemonSecurityError('Invalid JSON output from Windows Named Pipe ACL helper', {
-      code: 'KB_DAEMON_PIPE_ACL_INVALID',
-      cause: err,
-    });
-  }
-
-  return evaluateWindowsPipeAclResult(pipePath, parsed, opts);
+  return runWindowsPowerShellCommand(cmd, {
+    errorMessage: 'Failed to query Windows Named Pipe ACL',
+    invalidJsonMessage: 'Invalid JSON output from Windows Named Pipe ACL helper',
+  }).then((parsed) => evaluateWindowsPipeAclResult(pipePath, parsed, opts));
 }
 
 function assertNoPrototypePollution(value, depth = 0) {
