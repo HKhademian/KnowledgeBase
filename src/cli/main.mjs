@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   DAEMON_MAX_OLD_SPACE_MB,
@@ -10,60 +9,109 @@ import {
   resolveKbHome,
   validateInstanceName,
 } from '../core/constants.mjs';
-import { assertUtf8LfNoBom } from '../core/jsonl.mjs';
-import { formatVersionString, resolveBuildInfo } from '../core/version.mjs';
-import { verifyCaBundleFile } from '../bootstrap/ca-trust.mjs';
-import { applyBootstrapManifest } from '../bootstrap/apply-manifest.mjs';
-import { readBootstrapManifestFromDir } from '../bootstrap/manifest.mjs';
-import { MCP_HOST_FORMATS, writeMcpConfig } from '../bootstrap/mcp-writers.mjs';
-import {
-  DEFAULT_DOCS_PACK_FIXTURE,
-  materializeFromPack,
-  materializeInstructionFiles,
-} from '../bootstrap/templates.mjs';
-import {
-  readBindings,
-  readDaemonConfig,
-  readDaemonMetadata,
-  readSources,
-  removeBinding,
-  resolveInstanceSelection,
-  upsertBinding,
-} from '../config/registries.mjs';
-import { createDaemonClient } from '../daemon/client.mjs';
-import {
-  getDaemonStatus,
-  listDaemonInstances,
-  probeListenerStatus,
-  pruneStaleDaemons,
-} from '../daemon/registry.mjs';
-import { createStaticDriver } from '../drivers/static-driver.mjs';
-import { runDoctor, formatDoctorReport } from '../doctor/runner.mjs';
-import { runFixes } from '../doctor/fix.mjs';
-import { createCatalogPoller } from '../updater/catalog-poller.mjs';
-import { PINNED_RELEASE_PUBKEYS, applySignedUpdate } from '../updater/ed25519-updater.mjs';
-import { readReleasePointer } from '../updater/release-pointer.mjs';
-import { packageVersion, runStdioServer } from '../mcp/stdio-server.mjs';
-import { createCoreToolDispatcher } from '../mcp/tools.mjs';
-import { FileTokenStore, TokenWall } from '../mcp/token-wall.mjs';
-import { createDriverFactory, validateLocalDirectory } from '../mcp/runtime.mjs';
-import { decodeCursor } from '../pack/cursor.mjs';
-import {
-  addCatalogEdge,
-  catalogStats,
-  catalogTree,
-  diffCatalog,
-  initCatalog,
-  readCatalog,
-  removeCatalogEdge,
-  validateCatalog,
-} from '../pack/catalog.mjs';
-import { buildPackIndexes } from '../pack/indexer.mjs';
-import { verifyLinks } from '../pack/links.mjs';
-import { pruneOrphanMirrors } from '../security/mirror-guard.mjs';
-import { buildEnvelopeMeta, envelopeMetaOf, approxTokens } from '../mcp/tools.mjs';
-import { discoverRomManifest, loadRomManifest } from '../rom/manifest.mjs';
-import { readRomRegistry, runRom } from '../rom/run.mjs';
+
+let _childProcess;
+let _jsonl;
+let _version;
+let _caTrust;
+let _applyManifest;
+let _manifest;
+let _mcpWriters;
+let _templates;
+let _registries;
+let _daemonClient;
+let _daemonRegistry;
+let _staticDriver;
+let _doctorRunner;
+let _doctorFix;
+let _catalogPoller;
+let _ed25519Updater;
+let _releasePointer;
+let _stdioServer;
+let _mcpTools;
+let _tokenWall;
+let _mcpRuntime;
+let _cursor;
+let _catalog;
+let _indexer;
+let _links;
+let _mirrorGuard;
+let _romManifest;
+let _romRun;
+
+const loadChildProcess = () => (_childProcess ??= import('node:child_process'));
+const loadJsonl = () => (_jsonl ??= import('../core/jsonl.mjs'));
+const loadVersion = () => (_version ??= import('../core/version.mjs'));
+const loadCaTrust = () => (_caTrust ??= import('../bootstrap/ca-trust.mjs'));
+const loadApplyManifest = () => (_applyManifest ??= import('../bootstrap/apply-manifest.mjs'));
+const loadManifest = () => (_manifest ??= import('../bootstrap/manifest.mjs'));
+const loadMcpWriters = () => (_mcpWriters ??= import('../bootstrap/mcp-writers.mjs'));
+const loadTemplates = () => (_templates ??= import('../bootstrap/templates.mjs'));
+const loadRegistries = () => (_registries ??= import('../config/registries.mjs'));
+const loadDaemonClient = () => (_daemonClient ??= import('../daemon/client.mjs'));
+const loadDaemonRegistry = () => (_daemonRegistry ??= import('../daemon/registry.mjs'));
+const loadStaticDriver = () => (_staticDriver ??= import('../drivers/static-driver.mjs'));
+const loadDoctorRunner = () => (_doctorRunner ??= import('../doctor/runner.mjs'));
+const loadDoctorFix = () => (_doctorFix ??= import('../doctor/fix.mjs'));
+const loadCatalogPoller = () => (_catalogPoller ??= import('../updater/catalog-poller.mjs'));
+const loadEd25519Updater = () => (_ed25519Updater ??= import('../updater/ed25519-updater.mjs'));
+const loadReleasePointer = () => (_releasePointer ??= import('../updater/release-pointer.mjs'));
+const loadStdioServer = () => (_stdioServer ??= import('../mcp/stdio-server.mjs'));
+const loadMcpTools = () => (_mcpTools ??= import('../mcp/tools.mjs'));
+const loadTokenWall = () => (_tokenWall ??= import('../mcp/token-wall.mjs'));
+const loadMcpRuntime = () => (_mcpRuntime ??= import('../mcp/runtime.mjs'));
+const loadCursor = () => (_cursor ??= import('../pack/cursor.mjs'));
+const loadCatalog = () => (_catalog ??= import('../pack/catalog.mjs'));
+const loadIndexer = () => (_indexer ??= import('../pack/indexer.mjs'));
+const loadLinks = () => (_links ??= import('../pack/links.mjs'));
+const loadMirrorGuard = () => (_mirrorGuard ??= import('../security/mirror-guard.mjs'));
+const loadRomManifestModule = () => (_romManifest ??= import('../rom/manifest.mjs'));
+const loadRomRun = () => (_romRun ??= import('../rom/run.mjs'));
+
+async function ensureWall(ctx) {
+  if (!ctx.wall) {
+    const { FileTokenStore, TokenWall } = await loadTokenWall();
+    ctx.wall = new TokenWall({
+      store: new FileTokenStore({ dir: path.join(ctx.kbHome, 'cache', 'mutation-tokens') }),
+    });
+  }
+  return ctx.wall;
+}
+
+async function ensureFactory(ctx) {
+  if (!ctx.factory) {
+    const [wall, { createDriverFactory }] = await Promise.all([
+      ensureWall(ctx),
+      loadMcpRuntime(),
+    ]);
+    ctx.factory = createDriverFactory({
+      home: ctx.kbHome,
+      env: ctx.env,
+      tmpRoot: ctx.tmpRoot,
+      wall,
+      instance: ctx.instance,
+    });
+  }
+  return ctx.factory;
+}
+
+async function ensureDispatcher(ctx) {
+  if (!ctx.dispatcher) {
+    const [wall, { createCoreToolDispatcher }] = await Promise.all([
+      ensureWall(ctx),
+      loadMcpTools(),
+    ]);
+    ctx.dispatcher = createCoreToolDispatcher({
+      home: ctx.kbHome,
+      env: ctx.env,
+      tmpRoot: ctx.tmpRoot,
+      wall,
+      instance: ctx.instance,
+      log: () => {},
+    });
+  }
+  return ctx.dispatcher;
+}
 
 export const USAGE_EXIT = 2;
 export const ERROR_EXIT = 1;
@@ -405,7 +453,8 @@ function stripBody(entry) {
   return out;
 }
 
-function emitJsonWithEnvelope(ctx, payload, extraMeta = {}) {
+async function emitJsonWithEnvelope(ctx, payload, extraMeta = {}) {
+  const { buildEnvelopeMeta, envelopeMetaOf } = await loadMcpTools();
   const meta = envelopeMetaOf(payload) ?? extraMeta;
   const envelope = buildEnvelopeMeta(JSON.stringify(payload), meta);
   ctx.printJson({ ...payload, _meta: envelope });
@@ -430,6 +479,10 @@ async function collectCatalogBriefRows(ctx, args) {
   };
   if (args.pack !== undefined) {
     try {
+      const [{ validateLocalDirectory }, { createStaticDriver }] = await Promise.all([
+        loadMcpRuntime(),
+        loadStaticDriver(),
+      ]);
       const dir = validateLocalDirectory(args.pack, { label: '--pack directory' });
       const driver = createStaticDriver({
         id: 'pack',
@@ -453,12 +506,13 @@ async function collectCatalogBriefRows(ctx, args) {
     }
     return rows;
   }
+  const [{ readSources }, factory] = await Promise.all([loadRegistries(), ensureFactory(ctx)]);
   const sources = readSources(ctx.homeOpts);
   const selected =
     typeof args.source === 'string' ? sources.filter((s) => s.id === args.source) : sources;
   for (const source of selected) {
     try {
-      const driver = ctx.factory.get(source);
+      const driver = factory.get(source);
       const [head, manifest] = await Promise.all([driver.getHead(), driver.getManifest()]);
       rows.push({
         packId: manifest.packId,
@@ -485,7 +539,7 @@ async function cmdCatalogBrief(ctx, argv) {
   }
   const payload = { packs: rows };
   if (ctx.json) {
-    emitJsonWithEnvelope(ctx, payload, {
+    await emitJsonWithEnvelope(ctx, payload, {
       truncated,
       truncatedBy: truncated ? 'maxBytes' : null,
       totalMatches,
@@ -502,11 +556,17 @@ async function cmdCatalogFacets(ctx, argv) {
   const args = parseSubArgs(ctx, { string: ['pack'] }, argv);
   const packRef = requireValue(args.pack, '--pack');
   let driver = null;
+  const { readSources } = await loadRegistries();
   const sources = readSources(ctx.homeOpts);
   const source = sources.find((s) => s.id === packRef || s.packId === packRef);
   if (source) {
-    driver = ctx.factory.get(source);
+    const factory = await ensureFactory(ctx);
+    driver = factory.get(source);
   } else {
+    const [{ validateLocalDirectory }, { createStaticDriver }] = await Promise.all([
+      loadMcpRuntime(),
+      loadStaticDriver(),
+    ]);
     const dir = validateLocalDirectory(packRef, { label: '--pack directory' });
     driver = createStaticDriver({
       id: 'pack',
@@ -557,7 +617,7 @@ async function cmdCatalogFacets(ctx, argv) {
     truncated = true;
   }
   if (ctx.json) {
-    emitJsonWithEnvelope(ctx, payload, { truncated, truncatedBy: truncated ? 'maxBytes' : null });
+    await emitJsonWithEnvelope(ctx, payload, { truncated, truncatedBy: truncated ? 'maxBytes' : null });
   } else if (!ctx.quiet) {
     ctx.print(`facets for ${payload.packId}`);
     for (const [kind, counts] of Object.entries(payload.facets)) {
@@ -573,9 +633,10 @@ async function cmdCatalogContext(ctx, argv) {
   const budget = parseInteger(args.budget, '--budget', { min: 1, max: 200000 });
   const toolArgs = { budget };
   if (args.source !== undefined) toolArgs.sourceId = args.source;
-  const result = await ctx.dispatcher.dispatch('kb_context', toolArgs);
+  const dispatcher = await ensureDispatcher(ctx);
+  const result = await dispatcher.dispatch('kb_context', toolArgs);
   if (ctx.json) {
-    emitJsonWithEnvelope(ctx, result);
+    await emitJsonWithEnvelope(ctx, result);
   } else if (!ctx.quiet) {
     ctx.print(`context budget=${budget} packs=${result.packs.length} items=${result.items.length}`);
     for (const packRow of result.packs) {
@@ -600,6 +661,10 @@ async function cmdCatalogList(ctx, argv) {
   const errors = [];
 
   if (args.pack !== undefined) {
+    const [{ validateLocalDirectory }, { createStaticDriver }] = await Promise.all([
+      loadMcpRuntime(),
+      loadStaticDriver(),
+    ]);
     const dir = validateLocalDirectory(args.pack, { label: '--pack directory' });
     const driver = createStaticDriver({
       id: 'pack',
@@ -631,7 +696,7 @@ async function cmdCatalogList(ctx, argv) {
       errors.push({ sourceId: 'pack', code: err?.code ?? 'KB_CATALOG_ERROR', message: String(err?.message ?? err) });
     }
   } else {
-    const factory = ctx.factory;
+    const [{ readSources }, factory] = await Promise.all([loadRegistries(), ensureFactory(ctx)]);
     const sources = readSources(ctx.homeOpts);
     const selected =
       typeof args.source === 'string' ? sources.filter((s) => s.id === args.source) : sources.filter((s) => s.enabled !== false);
@@ -668,7 +733,7 @@ async function cmdCatalogList(ctx, argv) {
   }
   const result = { kbHome: ctx.kbHome, packs, errors };
   if (ctx.json) {
-    emitJsonWithEnvelope(ctx, result, { truncated: false, truncatedBy: null, totalMatches: packs.length });
+    await emitJsonWithEnvelope(ctx, result, { truncated: false, truncatedBy: null, totalMatches: packs.length });
   } else if (!ctx.quiet) {
     ctx.print(`${packs.length} pack(s)`);
     for (const pack of packs) {
@@ -687,9 +752,10 @@ async function cmdSource(ctx, argv) {
     const toolArgs = {};
     if (args.profile !== undefined) toolArgs.profile = args.profile;
     if (args['enabled-only'] === true) toolArgs.enabledOnly = true;
-    const list = await ctx.dispatcher.dispatch('kb_sources_list', toolArgs);
+    const dispatcher = await ensureDispatcher(ctx);
+    const list = await dispatcher.dispatch('kb_sources_list', toolArgs);
     if (ctx.json) {
-      emitJsonWithEnvelope(ctx, list);
+      await emitJsonWithEnvelope(ctx, list);
     } else if (!ctx.quiet) {
       if (list.sources.length === 0) ctx.print('No sources registered. Create one with: kb source init <id> --dir <dir>');
       for (const s of list.sources) {
@@ -711,7 +777,8 @@ async function cmdSource(ctx, argv) {
     const toolArgs = { id: args.id, dir: path.resolve(args.dir) };
     if (args['pack-id'] !== undefined) toolArgs.packId = args['pack-id'];
     if (args.title !== undefined) toolArgs.title = args.title;
-    const res = await ctx.dispatcher.dispatch('kb_source_init', toolArgs);
+    const dispatcher = await ensureDispatcher(ctx);
+    const res = await dispatcher.dispatch('kb_source_init', toolArgs);
     if (ctx.json) {
       ctx.printJson(res);
     } else if (!ctx.quiet) {
@@ -751,14 +818,16 @@ async function cmdSource(ctx, argv) {
     if (args.enabled === true) toolArgs.enabled = true;
     if (args.disabled === true) toolArgs.enabled = false;
     Object.assign(toolArgs, dryRunFlags(args));
-    const envelope = await ctx.dispatcher.dispatch('kb_source_add', toolArgs);
+    const dispatcher = await ensureDispatcher(ctx);
+    const envelope = await dispatcher.dispatch('kb_source_add', toolArgs);
     if (ctx.json) ctx.printJson(envelope);
     else if (!ctx.quiet) for (const line of mutationLines(envelope)) ctx.print(line);
     return 0;
   }
   if (sub === 'remove') {
     const args = parseSubArgs(ctx, { string: ['dry-run-token'], boolean: ['dry-run'], positional: ['id'], minPositional: 1 }, rest);
-    const envelope = await ctx.dispatcher.dispatch('kb_source_remove', { id: args.id, ...dryRunFlags(args) });
+    const dispatcher = await ensureDispatcher(ctx);
+    const envelope = await dispatcher.dispatch('kb_source_remove', { id: args.id, ...dryRunFlags(args) });
     if (ctx.json) ctx.printJson(envelope);
     else if (!ctx.quiet) for (const line of mutationLines(envelope)) ctx.print(line);
     return 0;
@@ -767,7 +836,8 @@ async function cmdSource(ctx, argv) {
     const args = parseSubArgs(ctx, { boolean: ['clear'], positional: ['id', 'ref'], minPositional: 1, allowExtraPositional: true }, rest);
     if (args.clear === true && args.ref !== undefined) throw new UsageError('Provide either <ref> or --clear, not both');
     if (args.clear !== true) requireValue(args.ref, '<ref>');
-    const res = await ctx.dispatcher.dispatch('kb_source_pin', { id: args.id, pinnedRef: args.clear === true ? null : args.ref });
+    const dispatcher = await ensureDispatcher(ctx);
+    const res = await dispatcher.dispatch('kb_source_pin', { id: args.id, pinnedRef: args.clear === true ? null : args.ref });
     if (ctx.json) ctx.printJson(res);
     else if (!ctx.quiet) ctx.print(`source ${res.source.id} pinnedRef=${res.source.pinnedRef ?? '(none)'}`);
     return 0;
@@ -801,14 +871,16 @@ async function cmdSource(ctx, argv) {
     if (args.enabled === true) toolArgs.enabled = true;
     if (args.disabled === true) toolArgs.enabled = false;
     Object.assign(toolArgs, dryRunFlags(args));
-    const envelope = await ctx.dispatcher.dispatch('kb_source_update', toolArgs);
+    const dispatcher = await ensureDispatcher(ctx);
+    const envelope = await dispatcher.dispatch('kb_source_update', toolArgs);
     if (ctx.json) ctx.printJson(envelope);
     else if (!ctx.quiet) for (const line of mutationLines(envelope)) ctx.print(line);
     return 0;
   }
   if (sub === 'doctor') {
     const args = parseSubArgs(ctx, { positional: ['id'], minPositional: 1 }, rest);
-    const report = await ctx.dispatcher.dispatch('kb_source_doctor', { id: args.id });
+    const dispatcher = await ensureDispatcher(ctx);
+    const report = await dispatcher.dispatch('kb_source_doctor', { id: args.id });
     if (ctx.json) {
       ctx.printJson(report);
     } else if (!ctx.quiet) {
@@ -821,7 +893,8 @@ async function cmdSource(ctx, argv) {
   }
   if (sub === 'toggle') {
     const args = parseSubArgs(ctx, { positional: ['id', 'state'], minPositional: 2 }, rest);
-    const res = await ctx.dispatcher.dispatch('kb_source_toggle', { id: args.id, enabled: parseOnOff(args.state) });
+    const dispatcher = await ensureDispatcher(ctx);
+    const res = await dispatcher.dispatch('kb_source_toggle', { id: args.id, enabled: parseOnOff(args.state) });
     if (ctx.json) ctx.printJson(res);
     else if (!ctx.quiet) ctx.print(`source ${res.source.id} ${res.source.enabled ? 'enabled' : 'disabled'}`);
     return 0;
@@ -879,13 +952,15 @@ async function cmdEntry(ctx, argv) {
     if (args.limit !== undefined) toolArgs.limit = parseInteger(args.limit, '--limit', { min: 1, max: 50 });
     if (args.offset !== undefined) toolArgs.offset = parseInteger(args.offset, '--offset', { min: 0, max: 100000 });
     if (args.cursor !== undefined) {
+      const { decodeCursor } = await loadCursor();
       decodeCursor(args.cursor);
       toolArgs.cursor = args.cursor;
     }
     if (args['include-tombstoned'] === true) toolArgs.includeTombstoned = true;
-    const result = await ctx.dispatcher.dispatch('kb_search', toolArgs);
+    const dispatcher = await ensureDispatcher(ctx);
+    const result = await dispatcher.dispatch('kb_search', toolArgs);
     if (ctx.json) {
-      emitJsonWithEnvelope(ctx, result);
+      await emitJsonWithEnvelope(ctx, result);
     } else if (!ctx.quiet) {
       for (const entry of result.entries) {
         ctx.print(`${entry.id}  [${entry.trust}]  ${entry.title}  (${entry.category})`);
@@ -908,10 +983,12 @@ async function cmdEntry(ctx, argv) {
     );
     const sourceId = requireValue(args.source, '--source');
     if (args.raw === true) {
-      const entry = await ctx.dispatcher.readEntryRaw(sourceId, args.entryId);
+      const dispatcher = await ensureDispatcher(ctx);
+      const entry = await dispatcher.readEntryRaw(sourceId, args.entryId);
       if (ctx.json) {
-        emitJsonWithEnvelope(ctx, { id: entry.id, packId: entry.packId, sourceId: entry.sourceId, trust: entry.trust, meta: entry.meta });
+        await emitJsonWithEnvelope(ctx, { id: entry.id, packId: entry.packId, sourceId: entry.sourceId, trust: entry.trust, meta: entry.meta });
       } else {
+        const { buildEnvelopeMeta } = await loadMcpTools();
         ctx.stdout.write(`${entry.bodyMd}`);
         const envelope = buildEnvelopeMeta(entry.bodyMd ?? '', { truncated: false, truncatedBy: null });
         ctx.stderr.write(`${JSON.stringify({ _meta: envelope })}\n`);
@@ -926,12 +1003,14 @@ async function cmdEntry(ctx, argv) {
       toolArgs.maxBytes = parseInteger(args['max-bytes'], '--max-bytes', { min: 1, max: 16384 });
     }
     if (args.cursor !== undefined) {
+      const { decodeCursor } = await loadCursor();
       decodeCursor(args.cursor);
       toolArgs.cursor = args.cursor;
     }
-    const framed = await ctx.dispatcher.dispatch('kb_read', toolArgs);
+    const dispatcher = await ensureDispatcher(ctx);
+    const framed = await dispatcher.dispatch('kb_read', toolArgs);
     if (ctx.json) {
-      emitJsonWithEnvelope(ctx, framed);
+      await emitJsonWithEnvelope(ctx, framed);
     } else if (args.outline === true || args.section !== undefined || args['line-range'] !== undefined) {
       if (framed.outline) {
         for (const heading of framed.outline) {
@@ -974,7 +1053,7 @@ async function cmdEntry(ctx, argv) {
     if (args['if-sha256'] !== undefined && args['if-absent'] === true) {
       throw new UsageError('--if-sha256 and --if-absent are mutually exclusive');
     }
-    const bodyMd = hasFile ? readBodyFile(args.file) : String(args.body);
+    const bodyMd = hasFile ? await readBodyFile(args.file) : String(args.body);
     const toolArgs = {
       sourceId: requireValue(args.source, '--source'),
       entryId: requireValue(args['entry-id'], '--entry-id'),
@@ -992,9 +1071,10 @@ async function cmdEntry(ctx, argv) {
     if (args['if-sha256'] !== undefined) toolArgs.ifSha256 = args['if-sha256'];
     if (args['if-absent'] === true) toolArgs.ifAbsent = true;
     Object.assign(toolArgs, dryRunFlags(args));
-    const envelope = await ctx.dispatcher.dispatch('kb_entry_save', toolArgs);
+    const dispatcher = await ensureDispatcher(ctx);
+    const envelope = await dispatcher.dispatch('kb_entry_save', toolArgs);
     if (ctx.json) {
-      emitJsonWithEnvelope(ctx, envelope, { truncated: false, truncatedBy: null });
+      await emitJsonWithEnvelope(ctx, envelope, { truncated: false, truncatedBy: null });
     } else if (!ctx.quiet) {
       for (const line of mutationLines(envelope)) ctx.print(line);
     }
@@ -1020,9 +1100,10 @@ async function cmdEntry(ctx, argv) {
     if (args['target-trust'] !== undefined) toolArgs.targetTrust = oneOf(args['target-trust'], TRUST_NAMES, '--target-trust');
     if (args.branch !== undefined) toolArgs.branch = args.branch;
     Object.assign(toolArgs, dryRunFlags(args));
-    const envelope = await ctx.dispatcher.dispatch('kb_entry_remove', toolArgs);
+    const dispatcher = await ensureDispatcher(ctx);
+    const envelope = await dispatcher.dispatch('kb_entry_remove', toolArgs);
     if (ctx.json) {
-      emitJsonWithEnvelope(ctx, envelope, { truncated: false, truncatedBy: null });
+      await emitJsonWithEnvelope(ctx, envelope, { truncated: false, truncatedBy: null });
     } else if (!ctx.quiet) {
       for (const line of mutationLines(envelope)) ctx.print(line);
     }
@@ -1031,7 +1112,7 @@ async function cmdEntry(ctx, argv) {
   throw new UsageError(`Unknown entry subcommand '${String(sub)}' (expected search|read|save|remove)`);
 }
 
-function readBodyFile(filePath) {
+async function readBodyFile(filePath) {
   const resolved = path.resolve(filePath);
   const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink() || !stat.isFile()) {
@@ -1045,6 +1126,7 @@ function readBodyFile(filePath) {
     err.code = 'KB_ENTRY_TOO_LARGE';
     throw err;
   }
+  const { assertUtf8LfNoBom } = await loadJsonl();
   return assertUtf8LfNoBom(raw);
 }
 
@@ -1052,7 +1134,8 @@ async function cmdSync(ctx, argv) {
   const args = parseSubArgs(ctx, { string: ['source'] }, argv);
   const toolArgs = {};
   if (args.source !== undefined) toolArgs.sourceId = args.source;
-  const result = await ctx.dispatcher.dispatch('kb_sync', toolArgs);
+  const dispatcher = await ensureDispatcher(ctx);
+  const result = await dispatcher.dispatch('kb_sync', toolArgs);
   if (ctx.json) {
     ctx.printJson(result);
   } else if (!ctx.quiet) {
@@ -1195,6 +1278,7 @@ async function fetchPointerManifest(pointer) {
     };
   }
   const packDir = path.resolve(pointer);
+  const { readBootstrapManifestFromDir } = await loadManifest();
   return {
     raw: readBootstrapManifestFromDir(packDir),
     packDir,
@@ -1211,7 +1295,19 @@ async function cmdBootstrap(ctx, argv) {
   );
 
   if (args.pointer !== undefined) {
-    const fetched = await fetchPointerManifest(args.pointer);
+    const [
+      fetched,
+      { DEFAULT_DOCS_PACK_FIXTURE, materializeFromPack },
+      { applyBootstrapManifest },
+      { runDoctor },
+      { PINNED_RELEASE_PUBKEYS },
+    ] = await Promise.all([
+      fetchPointerManifest(args.pointer),
+      loadTemplates(),
+      loadApplyManifest(),
+      loadDoctorRunner(),
+      loadEd25519Updater(),
+    ]);
     const workspaceDir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
     const docsPackDir =
       args['docs-pack'] !== undefined
@@ -1259,7 +1355,7 @@ async function cmdBootstrap(ctx, argv) {
       doctor: doctorReport.summary,
     };
     if (ctx.json) {
-      emitJsonWithEnvelope(ctx, compactPayload, { truncated: false, truncatedBy: null });
+      await emitJsonWithEnvelope(ctx, compactPayload, { truncated: false, truncatedBy: null });
     } else if (!ctx.quiet) {
       ctx.print(`Bootstrapped from pointer ${args.pointer} (ops=${applied.appliedOps.length}, signed=${applied.signed})`);
       ctx.print(`Doctor: ${doctorOk ? 'OK' : 'FAILED'} (${doctorReport.summary.pass}/${doctorReport.summary.total})`);
@@ -1267,6 +1363,7 @@ async function cmdBootstrap(ctx, argv) {
     return compactPayload.ok ? 0 : ERROR_EXIT;
   }
 
+  const { DEFAULT_DOCS_PACK_FIXTURE, materializeFromPack } = await loadTemplates();
   const targetDir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
   ensureKbHomeDir(ctx.kbHome);
   const gitattributes = materializeGitattributes(targetDir);
@@ -1286,6 +1383,7 @@ async function cmdBootstrap(ctx, argv) {
   };
 
   if (args.host !== undefined) {
+    const { MCP_HOST_FORMATS, writeMcpConfig } = await loadMcpWriters();
     const format = oneOf(args.host, MCP_HOST_FORMATS, '--host');
     const spec = {
       ...(args['server-name'] !== undefined ? { name: args['server-name'] } : {}),
@@ -1306,6 +1404,7 @@ async function cmdBootstrap(ctx, argv) {
 
   const caPath = args.ca ?? ctx.env.NODE_EXTRA_CA_CERTS ?? null;
   if (caPath !== null) {
+    const { verifyCaBundleFile } = await loadCaTrust();
     const verified = verifyCaBundleFile(caPath, { env: ctx.env });
     result.ca = {
       path: verified.path,
@@ -1332,6 +1431,10 @@ async function cmdDoctor(ctx, argv) {
   if (args.all === true && ctx.instanceExplicit === true) {
     throw new UsageError('--instance and --all are mutually exclusive');
   }
+  const [{ runDoctor, formatDoctorReport }, { PINNED_RELEASE_PUBKEYS }] = await Promise.all([
+    loadDoctorRunner(),
+    loadEd25519Updater(),
+  ]);
   const dir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
   const opts = {
     home: ctx.kbHome,
@@ -1347,6 +1450,7 @@ async function cmdDoctor(ctx, argv) {
   };
   let fixResult = null;
   if (args.fix === true) {
+    const { runFixes } = await loadDoctorFix();
     fixResult = await runFixes(opts);
   }
   const report = await runDoctor(opts);
@@ -1360,7 +1464,7 @@ async function cmdDoctor(ctx, argv) {
     };
   }
   if (ctx.json && fixResult !== null) {
-    emitJsonWithEnvelope(ctx, report, { truncated: false, truncatedBy: null });
+    await emitJsonWithEnvelope(ctx, report, { truncated: false, truncatedBy: null });
   } else {
     ctx.stdout.write(formatDoctorReport(report, { json: ctx.json }));
   }
@@ -1369,11 +1473,12 @@ async function cmdDoctor(ctx, argv) {
 }
 
 async function localHeadsSnapshot(ctx) {
+  const [{ readSources }, factory] = await Promise.all([loadRegistries(), ensureFactory(ctx)]);
   const heads = [];
   for (const source of readSources(ctx.homeOpts)) {
     if (source.enabled === false) continue;
     try {
-      const head = await ctx.factory.get(source).getHead();
+      const head = await factory.get(source).getHead();
       heads.push({
         sourceKey: source.id,
         packId: head.packId,
@@ -1405,10 +1510,18 @@ async function cmdUpdate(ctx, argv) {
   }
   const check = args.check === true || args.sub === 'check';
   const apply = args.apply === true || args.sub === 'apply';
+  const [{ readReleasePointer }, { packageVersion }] = await Promise.all([
+    loadReleasePointer(),
+    loadStdioServer(),
+  ]);
   const pointer = readReleasePointer({ home: ctx.kbHome, env: ctx.env, allowMissing: true });
   const current = { version: packageVersion(), pointer };
 
   if (check) {
+    const [{ readSources }, { createCatalogPoller }] = await Promise.all([
+      loadRegistries(),
+      loadCatalogPoller(),
+    ]);
     const sources = readSources(ctx.homeOpts).filter((s) => s.backend === 'dynamic' && s.transport === 'rest-api');
     const selected = typeof args.source === 'string' ? sources.filter((s) => s.id === args.source) : sources;
     if (typeof args.source === 'string' && selected.length === 0) {
@@ -1451,6 +1564,7 @@ async function cmdUpdate(ctx, argv) {
   }
 
   if (apply) {
+    const { applySignedUpdate } = await loadEd25519Updater();
     const manifestPath = requireValue(args.manifest, '--manifest');
     const signaturePath = requireValue(args.signature, '--signature');
     const bundlePath = requireValue(args.bundle, '--bundle');
@@ -1477,6 +1591,7 @@ async function cmdUpdate(ctx, argv) {
     return 0;
   }
 
+  const { PINNED_RELEASE_PUBKEYS } = await loadEd25519Updater();
   const result = {
     current,
     releasesRoot: path.join(ctx.kbHome, 'releases'),
@@ -1490,7 +1605,8 @@ async function cmdUpdate(ctx, argv) {
   return 0;
 }
 
-function daemonClientFor(ctx, timeoutMs = 2000, instance = undefined) {
+async function daemonClientFor(ctx, timeoutMs = 2000, instance = undefined) {
+  const { createDaemonClient } = await loadDaemonClient();
   return createDaemonClient({
     kbHome: ctx.kbHome,
     tmpRoot: ctx.tmpRoot,
@@ -1501,7 +1617,7 @@ function daemonClientFor(ctx, timeoutMs = 2000, instance = undefined) {
 }
 
 async function daemonHealth(ctx, timeoutMs = 2000) {
-  const client = daemonClientFor(ctx, timeoutMs);
+  const client = await daemonClientFor(ctx, timeoutMs);
   try {
     const health = await client.health();
     return { running: true, pid: health.pid, transport: health.transport, uptimeMs: health.uptimeMs, idleTimeoutMs: health.idleTimeoutMs, socketPath: client.paths.socketPath };
@@ -1619,6 +1735,10 @@ async function forceStopInstance(ctx, instance, beforeStatus) {
 
   // Harden daemon.json before force-stop acts: lstat/symlink/mode/UID and instance equality
   // are enforced by readDaemonMetadata, so a spoofed or symlinked metadata file fails closed.
+  const [{ readDaemonMetadata }, { getDaemonStatus, probeListenerStatus }] = await Promise.all([
+    loadRegistries(),
+    loadDaemonRegistry(),
+  ]);
   metadataRow = readDaemonMetadata(opts);
 
   if (pid !== null && pid > 0 && pid !== process.pid) {
@@ -1715,11 +1835,13 @@ async function forceStopInstance(ctx, instance, beforeStatus) {
 }
 
 async function stopOneInstance(ctx, instance, { force = false } = {}) {
+  const { getDaemonStatus } = await loadDaemonRegistry();
   const opts = daemonBaseOpts(ctx, instance);
   const before = await getDaemonStatus(opts);
   if (before.running) {
     try {
-      await daemonClientFor(ctx, 2000, instance).shutdown();
+      const client = await daemonClientFor(ctx, 2000, instance);
+      await client.shutdown();
     } catch {
       // Fall through to the bounded wait and optional --force path.
     }
@@ -1757,6 +1879,7 @@ async function cmdDaemon(ctx, argv) {
 
   if (sub === 'list') {
     parseSubArgs(ctx, {}, rest);
+    const { listDaemonInstances } = await loadDaemonRegistry();
     const data = await listDaemonInstances({
       home: ctx.kbHome,
       env: ctx.env,
@@ -1777,6 +1900,7 @@ async function cmdDaemon(ctx, argv) {
 
   if (sub === 'status') {
     parseSubArgs(ctx, {}, rest);
+    const { getDaemonStatus } = await loadDaemonRegistry();
     const status = await getDaemonStatus(daemonBaseOpts(ctx));
     if (ctx.json) {
       ctx.printJson(status);
@@ -1793,6 +1917,7 @@ async function cmdDaemon(ctx, argv) {
 
   if (sub === 'prune') {
     parseSubArgs(ctx, {}, rest);
+    const { pruneStaleDaemons } = await loadDaemonRegistry();
     const result = await pruneStaleDaemons({
       home: ctx.kbHome,
       env: ctx.env,
@@ -1821,6 +1946,7 @@ async function cmdDaemon(ctx, argv) {
       if (envVal !== undefined && envVal !== null && envVal !== '') {
         parseIdleTimeout(envVal, { allowDisabled: true, allowUnset: false });
       } else {
+        const { readBindings, readDaemonConfig } = await loadRegistries();
         const cfg = readDaemonConfig({
           home: ctx.kbHome,
           env: ctx.env,
@@ -1833,6 +1959,7 @@ async function cmdDaemon(ctx, argv) {
         }
       }
     }
+    const { getDaemonStatus } = await loadDaemonRegistry();
     const opts = daemonBaseOpts(ctx);
     const before = await getDaemonStatus(opts);
     if (before.running) {
@@ -1852,6 +1979,7 @@ async function cmdDaemon(ctx, argv) {
       });
       return 0;
     }
+    const { spawn } = await loadChildProcess();
     const childArgs = [
       `--max-old-space-size=${DAEMON_MAX_OLD_SPACE_MB}`,
       DAEMON_WORKER,
@@ -1895,6 +2023,7 @@ async function cmdDaemon(ctx, argv) {
       if (ctx.instanceExplicit === true) {
         throw new UsageError('--instance and --all are mutually exclusive');
       }
+      const { listDaemonInstances } = await loadDaemonRegistry();
       const data = await listDaemonInstances({
         home: ctx.kbHome,
         env: ctx.env,
@@ -1933,7 +2062,7 @@ async function cmdDaemon(ctx, argv) {
     const authRef = requireValue(args.authRef, '<authRef>');
     const secret = args.stdin === true ? await readAllStdin(ctx.stdin) : await readSecretFromTty(`Secret for ${authRef} (input hidden): `, ctx.stdin, ctx.stdout);
     if (secret.length === 0) throw new UsageError('Empty secret rejected');
-    const client = daemonClientFor(ctx);
+    const client = await daemonClientFor(ctx);
     const res = await client.unlockSecret(authRef, secret, {});
     const out = { unlocked: res.unlocked === true, ref: res.ref, expiresAt: res.expiresAt ?? null };
     if (ctx.json) ctx.printJson(out);
@@ -1942,7 +2071,7 @@ async function cmdDaemon(ctx, argv) {
   }
   if (sub === 'lock') {
     const args = parseSubArgs(ctx, { string: ['ref'] }, rest);
-    const client = daemonClientFor(ctx);
+    const client = await daemonClientFor(ctx);
     const res = await client.lockSecret(args.ref);
     const out = { locked: res.locked === true || res.ok === true, cleared: res.clearedCount ?? res.cleared ?? null };
     if (ctx.json) ctx.printJson(out);
@@ -1978,6 +2107,7 @@ async function cmdInstance(ctx, argv) {
       });
       idleTimeout = parsed.normalized;
     }
+    const { upsertBinding } = await loadRegistries();
     const dir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
     const result = upsertBinding(
       {
@@ -1998,6 +2128,7 @@ async function cmdInstance(ctx, argv) {
 
   if (sub === 'unbind') {
     const args = parseSubArgs(ctx, { string: ['dir'] }, rest);
+    const { removeBinding } = await loadRegistries();
     const dir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
     const result = removeBinding(dir, baseOpts);
     if (ctx.json) {
@@ -2010,6 +2141,7 @@ async function cmdInstance(ctx, argv) {
 
   if (sub === 'bindings') {
     parseSubArgs(ctx, {}, rest);
+    const { readBindings } = await loadRegistries();
     const rows = readBindings(baseOpts);
     const result = { schemaVersion: 1, kbHome: ctx.kbHome, bindings: rows };
     if (ctx.json) {
@@ -2034,6 +2166,7 @@ async function cmdCatalogInit(ctx, argv) {
     { string: ['id', 'title', 'trust'], boolean: ['force'], positional: ['dir'], minPositional: 1 },
     argv
   );
+  const { initCatalog } = await loadCatalog();
   const res = await initCatalog(path.resolve(args.dir), {
     catalogId: args.id,
     title: args.title,
@@ -2059,6 +2192,7 @@ async function cmdCatalogAddEdge(ctx, argv) {
   if (args.label !== undefined) edge.label = args.label;
   if (args.transport !== undefined) edge.transport = oneOf(args.transport, TRANSPORTS, '--transport');
   if (args.pin !== undefined) edge.pinnedRef = args.pin;
+  const { addCatalogEdge } = await loadCatalog();
   const res = await addCatalogEdge(path.resolve(args.dir), edge);
   if (ctx.json) ctx.printJson(res);
   else if (!ctx.quiet) ctx.print(`${res.added ? 'Added' : 'Updated'} edge ${edge.uri}`);
@@ -2068,6 +2202,7 @@ async function cmdCatalogAddEdge(ctx, argv) {
 async function cmdCatalogRemoveEdge(ctx, argv) {
   const args = parseSubArgs(ctx, { string: ['uri'], positional: ['dir'], minPositional: 1 }, argv);
   const uri = requireValue(args.uri, '--uri');
+  const { removeCatalogEdge } = await loadCatalog();
   const res = await removeCatalogEdge(path.resolve(args.dir), uri);
   if (ctx.json) ctx.printJson(res);
   else if (!ctx.quiet) ctx.print(res.removed ? `Removed edge ${uri}` : `Edge not found: ${uri}`);
@@ -2077,9 +2212,11 @@ async function cmdCatalogRemoveEdge(ctx, argv) {
 async function cmdCatalogValidate(ctx, argv) {
   const args = parseSubArgs(ctx, { boolean: ['strict', 'public-only'], positional: ['dir'], minPositional: 1 }, argv);
   const catalogDir = path.resolve(args.dir);
+  const { validateCatalog } = await loadCatalog();
   const res = validateCatalog(catalogDir);
   let links = null;
   if (fs.existsSync(path.join(catalogDir, 'pack.json'))) {
+    const { verifyLinks } = await loadLinks();
     links = verifyLinks(catalogDir, {
       strict: args.strict === true,
       publicOnly: args['public-only'] === true,
@@ -2090,6 +2227,7 @@ async function cmdCatalogValidate(ctx, argv) {
   const romFile = path.join(catalogDir, 'rom.json');
   if (fs.existsSync(romFile)) {
     try {
+      const { loadRomManifest } = await loadRomManifestModule();
       const loaded = loadRomManifest(catalogDir);
       rom = { ok: true, romId: loaded.manifest.romId, packId: loaded.manifest.packId, byteLength: loaded.byteLength };
     } catch (err) {
@@ -2120,6 +2258,7 @@ async function cmdCatalogValidate(ctx, argv) {
 
 async function cmdCatalogDiff(ctx, argv) {
   const args = parseSubArgs(ctx, { positional: ['dirA', 'dirB'], minPositional: 2 }, argv);
+  const { readCatalog, diffCatalog } = await loadCatalog();
   const catA = readCatalog(path.resolve(args.dirA));
   const catB = readCatalog(path.resolve(args.dirB));
   const diff = diffCatalog(catA, catB);
@@ -2132,6 +2271,7 @@ async function cmdCatalogDiff(ctx, argv) {
 
 async function cmdCatalogStats(ctx, argv) {
   const args = parseSubArgs(ctx, { positional: ['dir'], minPositional: 1 }, argv);
+  const { readCatalog, catalogStats } = await loadCatalog();
   const stats = catalogStats(readCatalog(path.resolve(args.dir)));
   if (ctx.json) ctx.printJson(stats);
   else if (!ctx.quiet) {
@@ -2142,6 +2282,7 @@ async function cmdCatalogStats(ctx, argv) {
 
 async function cmdCatalogTree(ctx, argv) {
   const args = parseSubArgs(ctx, { positional: ['dir'], minPositional: 1 }, argv);
+  const { readCatalog, catalogTree } = await loadCatalog();
   const tree = catalogTree(readCatalog(path.resolve(args.dir)));
   if (ctx.json) ctx.printJson(tree);
   else if (!ctx.quiet) for (const line of tree.lines) ctx.print(line);
@@ -2150,6 +2291,10 @@ async function cmdCatalogTree(ctx, argv) {
 
 async function cmdCachePrune(ctx, argv) {
   const args = parseSubArgs(ctx, { boolean: ['dry-run'] }, argv);
+  const [{ readSources }, { pruneOrphanMirrors }] = await Promise.all([
+    loadRegistries(),
+    loadMirrorGuard(),
+  ]);
   const sources = readSources(ctx.homeOpts);
   const result = pruneOrphanMirrors(sources, { ...ctx.homeOpts, dryRun: args['dry-run'] === true });
   if (ctx.json) ctx.printJson(result);
@@ -2159,11 +2304,16 @@ async function cmdCachePrune(ctx, argv) {
   return 0;
 }
 
-function resolvePackDirOption(ctx, args) {
+async function resolvePackDirOption(ctx, args) {
   if (args.dir !== undefined) {
+    const { validateLocalDirectory } = await loadMcpRuntime();
     return validateLocalDirectory(args.dir, { label: '--dir' }).realPath;
   }
   if (args.source !== undefined) {
+    const [{ readSources }, { validateLocalDirectory }] = await Promise.all([
+      loadRegistries(),
+      loadMcpRuntime(),
+    ]);
     const src = readSources(ctx.homeOpts).find((s) => s.id === args.source);
     if (!src) {
       const err = new Error(`Source '${args.source}' is not registered in sources.jsonl`);
@@ -2192,8 +2342,11 @@ async function cmdPackLint(ctx, argv) {
     args.instance !== undefined
       ? { ...ctx, instance: effectiveInstance, homeOpts: { ...ctx.homeOpts, instance: effectiveInstance } }
       : ctx;
-  const packDir = resolvePackDirOption(effectiveCtx, args);
-  const mod = await import('../../scripts/check-prose-in-json.mjs');
+  const packDir = await resolvePackDirOption(effectiveCtx, args);
+  const [mod, { verifyLinks }] = await Promise.all([
+    import('../../scripts/check-prose-in-json.mjs'),
+    loadLinks(),
+  ]);
   const proseResult = mod.lintPack(packDir);
   const linkResult = verifyLinks(packDir, {
     strict: args.strict === true,
@@ -2241,7 +2394,10 @@ async function cmdPackLint(ctx, argv) {
 
 async function cmdIndexRebuild(ctx, argv) {
   const args = parseSubArgs(ctx, { string: ['dir', 'source'] }, argv);
-  const packDir = resolvePackDirOption(ctx, args);
+  const [packDir, { buildPackIndexes }] = await Promise.all([
+    resolvePackDirOption(ctx, args),
+    loadIndexer(),
+  ]);
   const built = buildPackIndexes(packDir, { write: true });
   const result = {
     ok: true,
@@ -2268,7 +2424,7 @@ export async function statsCost(ctx = {}) {
 async function cmdStats(ctx, argv) {
   const args = parseSubArgs(ctx, { boolean: ['cost'] }, argv);
   if (args.cost !== true) throw new UsageError('Usage: kb stats --cost [--json]');
-  const report = await statsCost(ctx);
+  const [report, { approxTokens }] = await Promise.all([statsCost(ctx), loadMcpTools()]);
   const metrics = report.metrics ?? report;
   if (ctx.json) {
     ctx.printJson({
@@ -2289,6 +2445,11 @@ async function cmdStats(ctx, argv) {
 
 async function cmdRomList(ctx, argv) {
   parseSubArgs(ctx, {}, argv);
+  const [{ readRomRegistry }, { readSources }, { discoverRomManifest }] = await Promise.all([
+    loadRomRun(),
+    loadRegistries(),
+    loadRomManifestModule(),
+  ]);
   const registered = readRomRegistry({ home: ctx.kbHome, env: ctx.env });
   const discovered = [];
   for (const src of readSources(ctx.homeOpts)) {
@@ -2327,6 +2488,7 @@ async function cmdRomList(ctx, argv) {
 
 async function cmdRomValidate(ctx, argv) {
   const args = parseSubArgs(ctx, { positional: ['dir'], minPositional: 1 }, argv);
+  const { loadRomManifest } = await loadRomManifestModule();
   const loaded = loadRomManifest(path.resolve(args.dir));
   const payload = {
     ok: true,
@@ -2353,6 +2515,7 @@ async function cmdRomRun(ctx, argv) {
     head
   );
   const extraArgs = [...args._.slice(1), ...tail];
+  const { runRom } = await loadRomRun();
   const res = await runRom(args.romId, extraArgs, {
     home: ctx.kbHome,
     env: ctx.env,
@@ -2379,11 +2542,15 @@ async function cmdMcp(ctx, argv = []) {
   const structuredJson =
     args['structured-json'] === true ||
     ctx.env?.KB_MCP_STRUCTURED_JSON === '1';
+  const [{ packageVersion, runStdioServer }, dispatcher] = await Promise.all([
+    loadStdioServer(),
+    ensureDispatcher(ctx),
+  ]);
   const server = runStdioServer({
     input: ctx.stdin,
     output: ctx.stdout,
     log: ctx.quiet ? () => {} : (entry) => ctx.stderr.write(`${JSON.stringify(entry)}\n`),
-    dispatcher: ctx.dispatcher,
+    dispatcher,
     version: packageVersion(),
     instance: ctx.instance,
     serverName: ctx.instance === 'default' ? 'kb' : `kb-${ctx.instance}`,
@@ -2436,6 +2603,7 @@ export async function runCli(argv, opts = {}) {
 
   try {
     if (global.version === true) {
+      const { formatVersionString, resolveBuildInfo } = await loadVersion();
       if (ctx.json) {
         const info = resolveBuildInfo();
         ctx.printJson({
@@ -2453,6 +2621,24 @@ export async function runCli(argv, opts = {}) {
       return rest.length === 0 && global.help !== true ? USAGE_EXIT : 0;
     }
     const [command, ...rawCommandArgv] = rest;
+    if (command === 'help' || command === '--help') {
+      stdout.write(HELP);
+      return 0;
+    }
+    if (command === 'version' || command === '--version') {
+      const { formatVersionString, resolveBuildInfo } = await loadVersion();
+      if (ctx.json) {
+        const info = resolveBuildInfo();
+        ctx.printJson({
+          version: info.version,
+          commit: info.commit,
+          shortCommit: info.shortCommit,
+        });
+      } else {
+        stdout.write(`${formatVersionString()}\n`);
+      }
+      return 0;
+    }
     let commandArgv = rawCommandArgv;
     let subInstance;
     if (['daemon', 'mcp', 'doctor', 'bootstrap'].includes(command)) {
@@ -2462,6 +2648,7 @@ export async function runCli(argv, opts = {}) {
     }
     const explicitInstanceChoice =
       subInstance !== undefined ? subInstance : global.instance;
+    const { resolveInstanceSelection } = await loadRegistries();
     const selection = resolveInstanceSelection({
       home: kbHome,
       env,
@@ -2474,25 +2661,9 @@ export async function runCli(argv, opts = {}) {
     ctx.instanceWarnings = selection.warnings;
     ctx.instanceInfo = selection.info;
     ctx.homeOpts = Object.freeze({ home: kbHome, env, instance: selection.instance });
-    const wall = new TokenWall({
-      store: new FileTokenStore({ dir: path.join(kbHome, 'cache', 'mutation-tokens') }),
-    });
-    ctx.wall = wall;
-    ctx.factory = createDriverFactory({
-      home: kbHome,
-      env,
-      tmpRoot: global.tmpRoot,
-      wall,
-      instance: selection.instance,
-    });
-    ctx.dispatcher = createCoreToolDispatcher({
-      home: kbHome,
-      env,
-      tmpRoot: global.tmpRoot,
-      wall,
-      instance: selection.instance,
-      log: () => {},
-    });
+    ctx.wall = null;
+    ctx.factory = null;
+    ctx.dispatcher = null;
 
     switch (command) {
       case 'catalog': {
@@ -2545,23 +2716,6 @@ export async function runCli(argv, opts = {}) {
         return await cmdRom(ctx, commandArgv);
       case 'mcp':
         return await cmdMcp(ctx, commandArgv);
-      case 'help':
-      case '--help':
-        stdout.write(HELP);
-        return 0;
-      case 'version':
-      case '--version':
-        if (ctx.json) {
-          const info = resolveBuildInfo();
-          ctx.printJson({
-            version: info.version,
-            commit: info.commit,
-            shortCommit: info.shortCommit,
-          });
-        } else {
-          stdout.write(`${formatVersionString()}\n`);
-        }
-        return 0;
       default:
         throw new UsageError(`Unknown command '${command}' (run: kb --help)`);
     }
