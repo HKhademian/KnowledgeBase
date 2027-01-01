@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
 import { performance } from 'node:perf_hooks';
 
@@ -28,6 +29,10 @@ import { readDaemonTokenFile } from './token-auth.mjs';
 export { DAEMON_FALLBACK_TIMEOUT_MS };
 
 export const DEFAULT_DAEMON_CLIENT_TIMEOUT_MS = 150;
+export const DEFAULT_WIN32_PIPE_ACL_TIMEOUT_MS = 15_000;
+const WIN32_PIPE_ACL_CACHE_TTL_MS = 60_000;
+const WIN32_PIPE_ACL_CACHE_MAX_ENTRIES = 64;
+const VERIFIED_WIN32_PIPE_ACL_CACHE = new Map();
 
 if (DAEMON_FALLBACK_TIMEOUT_MS !== DEFAULT_DAEMON_CLIENT_TIMEOUT_MS) {
   throw new Error('DAEMON_FALLBACK_TIMEOUT_MS constant mismatch');
@@ -113,6 +118,103 @@ function probeLiveListener(endpointPath, timeoutMs) {
   });
 }
 
+function probePipeExists(endpointPath, timeoutMs) {
+  const budgetMs = Math.max(5, Math.min(timeoutMs, 50));
+  return new Promise((resolve) => {
+    let settled = false;
+    let sock = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (sock && !sock.destroyed) {
+        sock.destroy();
+      }
+      resolve(result);
+    };
+
+    // Timeout implies the pipe may exist and be busy; fail safe by running ACL verification.
+    const timer = setTimeout(() => finish({ exists: true, code: 'ETIMEDOUT' }), budgetMs);
+    timer.unref?.();
+
+    try {
+      sock = net.createConnection({ path: endpointPath });
+    } catch (err) {
+      finish({
+        exists: err?.code !== 'ENOENT',
+        code: err?.code ?? 'EUNKNOWN',
+      });
+      return;
+    }
+
+    sock.once('connect', () => finish({ exists: true, code: null }));
+    sock.once('error', (err) => {
+      finish({
+        exists: err?.code !== 'ENOENT',
+        code: err?.code ?? 'EUNKNOWN',
+      });
+    });
+  });
+}
+
+function readSmallRegularFile(filePath, maxBytes = 4096) {
+  try {
+    const stat = fs.lstatSync(filePath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > maxBytes) {
+      return null;
+    }
+    return fs.readFileSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
+function computeWin32AclCacheKey(paths, opts) {
+  const pidBuf = readSmallRegularFile(paths.pidFile, 64);
+  if (pidBuf === null) return null;
+  const pidStr = pidBuf.toString('utf8').trim();
+  if (!/^\d+$/.test(pidStr)) return null;
+
+  const tokenBuf = readSmallRegularFile(paths.tokenFile, 4096);
+  if (tokenBuf === null || tokenBuf.length === 0) return null;
+  const tokenSha256 = crypto.createHash('sha256').update(tokenBuf).digest('hex');
+
+  const allowSystem = opts.allowSystemSid !== false;
+  const allowAdmins = opts.allowAdministratorsSid !== false;
+  const currentSid = typeof opts.currentSid === 'string' ? opts.currentSid : '';
+  return `${paths.pipePath.toLowerCase()}\0${pidStr}\0${tokenSha256}\0${allowSystem ? '1' : '0'}\0${allowAdmins ? '1' : '0'}\0${currentSid}`;
+}
+
+function hasValidWin32AclCacheEntry(cacheKey) {
+  if (cacheKey === null) return false;
+  const entry = VERIFIED_WIN32_PIPE_ACL_CACHE.get(cacheKey);
+  if (entry === undefined) return false;
+  if (performance.now() >= entry.expiresAtMs) {
+    VERIFIED_WIN32_PIPE_ACL_CACHE.delete(cacheKey);
+    return false;
+  }
+  return true;
+}
+
+function setValidWin32AclCacheEntry(cacheKey) {
+  if (cacheKey === null) return;
+  if (VERIFIED_WIN32_PIPE_ACL_CACHE.size >= WIN32_PIPE_ACL_CACHE_MAX_ENTRIES) {
+    const oldestKey = VERIFIED_WIN32_PIPE_ACL_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      VERIFIED_WIN32_PIPE_ACL_CACHE.delete(oldestKey);
+    }
+  }
+  VERIFIED_WIN32_PIPE_ACL_CACHE.set(cacheKey, {
+    expiresAtMs: performance.now() + WIN32_PIPE_ACL_CACHE_TTL_MS,
+  });
+}
+
+function invalidateWin32AclCacheEntry(cacheKey) {
+  if (cacheKey !== null) {
+    VERIFIED_WIN32_PIPE_ACL_CACHE.delete(cacheKey);
+  }
+}
+
 export function createDaemonClient(opts = {}) {
   assertNoForbiddenClientRequestFields(opts);
 
@@ -129,15 +231,53 @@ export function createDaemonClient(opts = {}) {
     throw new RangeError('timeoutMs must be a positive finite number');
   }
 
+  const defaultAclTimeoutMs =
+    opts.aclTimeoutMs ?? Math.max(defaultTimeoutMs, DEFAULT_WIN32_PIPE_ACL_TIMEOUT_MS);
+  if (
+    typeof defaultAclTimeoutMs !== 'number' ||
+    !Number.isFinite(defaultAclTimeoutMs) ||
+    defaultAclTimeoutMs <= 0
+  ) {
+    throw new RangeError('aclTimeoutMs must be a positive finite number');
+  }
+
+  const isNativeWin32AclCheck =
+    paths.transport === 'named-pipe' &&
+    paths.platform === 'win32' &&
+    process.platform === 'win32' &&
+    typeof opts.aclChecker !== 'function';
+
   const maxFrameBytes = opts.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
 
-  async function verifyEndpointBeforeConnect(deadlineMs) {
+  async function verifyEndpointBeforeConnect(deadlineMs, probeBudgetMs, cacheKey) {
     if (paths.transport === 'unix-socket') {
       validateUnixSocketPath(paths.socketPath);
       verifySafeSocketDir(paths.dir, { uid: currentUid });
       verifySafeSocketFile(paths.socketPath, { uid: currentUid, skipParentCheck: true });
     } else {
       validateWindowsPipePath(paths.pipePath);
+      if (isNativeWin32AclCheck) {
+        if (hasValidWin32AclCacheEntry(cacheKey)) {
+          return;
+        }
+        // Fast-fail stopped/absent named pipes without paying PowerShell cold-start cost.
+        const presence = await probePipeExists(paths.pipePath, probeBudgetMs);
+        if (!presence.exists) {
+          throw new DaemonUnavailableError('kb-daemon is not running (named pipe absent)', {
+            code: 'ENOENT',
+          });
+        }
+        await verifyWindowsPipeAcl(paths.pipePath, {
+          currentSid: opts.currentSid,
+          allowSystemSid: opts.allowSystemSid,
+          allowAdministratorsSid: opts.allowAdministratorsSid,
+          platform: paths.platform,
+          timeoutMs: defaultAclTimeoutMs,
+          env: opts.env,
+        });
+        setValidWin32AclCacheEntry(cacheKey);
+        return;
+      }
       if (typeof opts.aclChecker === 'function' || paths.platform === 'win32') {
         // The endpoint decides whether a pipe ACL check is required (not the host platform), but a
         // simulated win32 pipe on a non-win32 host can never be verified without an injected checker.
@@ -225,45 +365,58 @@ export function createDaemonClient(opts = {}) {
       throw new RangeError('timeoutMs must be a positive finite number');
     }
 
-    const deadlineMs = performance.now() + effectiveTimeoutMs;
+    const win32AclCacheKey = isNativeWin32AclCheck
+      ? computeWin32AclCacheKey(paths, opts)
+      : null;
 
-    await verifyEndpointBeforeConnect(deadlineMs);
-    const token = await resolveTokenForConnect(reqOpts, deadlineMs);
+    let deadlineMs = performance.now() + effectiveTimeoutMs;
+    let response;
+    try {
+      await verifyEndpointBeforeConnect(deadlineMs, effectiveTimeoutMs, win32AclCacheKey);
+      if (isNativeWin32AclCheck) {
+        // Start the fast IPC wire timeout only after the bounded PowerShell pipe ACL check finishes.
+        deadlineMs = performance.now() + effectiveTimeoutMs;
+      }
+      const token = await resolveTokenForConnect(reqOpts, deadlineMs);
 
-    const remainingMs = deadlineMs - performance.now();
-    if (remainingMs <= 0) {
-      throw new DaemonUnavailableError(
-        `Daemon request timed out after ${effectiveTimeoutMs} ms`,
-        { code: 'KB_DAEMON_TIMEOUT' }
-      );
-    }
+      const remainingMs = deadlineMs - performance.now();
+      if (remainingMs <= 0) {
+        throw new DaemonUnavailableError(
+          `Daemon request timed out after ${effectiveTimeoutMs} ms`,
+          { code: 'KB_DAEMON_TIMEOUT' }
+        );
+      }
 
-    const reqId = crypto.randomUUID();
-    const requestFrame = {
-      id: reqId,
-      v: 1,
-      token,
-      method,
-      params: params ?? {},
-    };
+      const reqId = crypto.randomUUID();
+      const requestFrame = {
+        id: reqId,
+        v: 1,
+        token,
+        method,
+        params: params ?? {},
+      };
 
-    const response = await sendIpcRequest({
-      endpointPath: paths.socketPath,
-      requestFrame,
-      timeoutMs: remainingMs,
-      maxFrameBytes,
-    });
-
-    if (!isPlainObject(response)) {
-      throw new DaemonSecurityError('Malformed response envelope received from daemon IPC', {
-        code: 'KB_DAEMON_PROTOCOL_VIOLATION',
+      response = await sendIpcRequest({
+        endpointPath: paths.socketPath,
+        requestFrame,
+        timeoutMs: remainingMs,
+        maxFrameBytes,
       });
-    }
 
-    if (response.id !== undefined && response.id !== null && response.id !== reqId) {
-      throw new DaemonSecurityError('Mismatched response correlation id on daemon IPC', {
-        code: 'KB_DAEMON_PROTOCOL_VIOLATION',
-      });
+      if (!isPlainObject(response)) {
+        throw new DaemonSecurityError('Malformed response envelope received from daemon IPC', {
+          code: 'KB_DAEMON_PROTOCOL_VIOLATION',
+        });
+      }
+
+      if (response.id !== undefined && response.id !== null && response.id !== reqId) {
+        throw new DaemonSecurityError('Mismatched response correlation id on daemon IPC', {
+          code: 'KB_DAEMON_PROTOCOL_VIOLATION',
+        });
+      }
+    } catch (err) {
+      invalidateWin32AclCacheEntry(win32AclCacheKey);
+      throw err;
     }
 
     if (response.ok === true) {

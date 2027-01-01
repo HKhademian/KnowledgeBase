@@ -570,13 +570,20 @@ export function buildWindowsPipeAclCommand(pipePath, opts = {}) {
     .replace(/\{; /g, '{ ')
     .replace(/;\s+\}/g, ' }');
 
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' &&
+    Number.isFinite(opts.timeoutMs) &&
+    opts.timeoutMs > 0
+      ? Math.min(Math.ceil(opts.timeoutMs), 60_000)
+      : 15000;
+
   return Object.freeze({
     executable,
     args: Object.freeze(['-NoProfile', '-NonInteractive', '-Command', script]),
     options: Object.freeze({
       ...WINDOWS_PIPE_ACL_EXEC_OPTIONS,
       encoding: 'utf8',
-      timeout: 15000,
+      timeout: timeoutMs,
       stdio: Object.freeze(['ignore', 'pipe', 'pipe']),
       env: { ...env, KB_PIPE_PATH: pipePath },
     }),

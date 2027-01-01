@@ -301,6 +301,39 @@ export async function pruneStaleDaemons(opts = {}) {
           }
         }
       }
+    } else if (paths.platform === 'win32' && process.platform === 'win32') {
+      const parentCheck = isSafeParentDir(paths.dir, { uid, checkPosix });
+      if (!parentCheck.ok) {
+        if (parentCheck.reason !== 'parent_dir_missing') {
+          skipped.push({ instance: name, socketPath: paths.socketPath, reason: parentCheck.reason });
+        }
+      } else {
+        const probe = await probeListenerStatus(paths.pipePath);
+        if (probe.alive) {
+          skipped.push({ instance: name, socketPath: paths.socketPath, reason: 'live' });
+        } else if (probe.code !== 'ENOENT') {
+          skipped.push({ instance: name, socketPath: paths.socketPath, reason: `probe_${probe.code}` });
+        } else {
+          const pidInfo = readPidFileSafe(paths.pidFile, { uid, checkPosix });
+          const pidAlive = pidInfo.pid !== null && defaultIsPidAlive(pidInfo.pid);
+          if (!pidAlive) {
+            for (const filePath of [paths.pidFile, paths.tokenFile, paths.metadataFile]) {
+              const stat = lstatOptional(filePath);
+              if (stat === null) continue;
+              try {
+                const res = safeUnlinkVerified(filePath, {
+                  uid,
+                  checkPosix,
+                  expectSocket: false,
+                });
+                if (res.removed) entry.removed.push(filePath);
+              } catch {
+                // Best-effort cleanup of one stale artifact never blocks the rest.
+              }
+            }
+          }
+        }
+      }
     }
 
     if (entry.removed.length > 0) {

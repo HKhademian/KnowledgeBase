@@ -108,7 +108,7 @@ fs.mkdirSync(tmpRoot, { mode: 0o700 });
 const server = createDaemonServer({ kbHome, tmpRoot });
 try {
   await server.start();
-  const client = createDaemonClient({ kbHome, tmpRoot });
+  const client = createDaemonClient({ kbHome, tmpRoot, timeoutMs: 5_000 });
   const rssStart = process.memoryUsage().rss;
   await client.reloadIndex('scale-00', { packDir: ${JSON.stringify(pack0Dir)} });
   await client.queryIndex('scale-00', { text: 'scale', limit: 20 });
