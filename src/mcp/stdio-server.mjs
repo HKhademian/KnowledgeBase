@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import {
   CORE_MCP_TOOLS,
   CORE_TOOL_NAMES,
+  MCP_ENFORCE_PROFILE_SYMBOL,
   ToolError,
   buildEnvelopeMeta,
   envelopeMetaOf,
   normalizeToolError,
+  toolsForProfile,
 } from './tools.mjs';
+import { resolveToolProfile } from './runtime.mjs';
 
 export const MAX_FRAME_BYTES = 1024 * 1024;
 export const MAX_BUFFER_BYTES = MAX_FRAME_BYTES * 4;
@@ -239,8 +242,21 @@ export function createRequestHandler(opts = {}) {
       ? { metadata: { instance: opts.instance } }
       : {}),
   });
-  const toolDefs = opts.tools ?? CORE_MCP_TOOLS;
+  const env = opts.env ?? process.env;
+  const profileInfo = opts.toolProfile
+    ? typeof opts.toolProfile === 'string'
+      ? { profile: opts.toolProfile, workspaceRoot: null, missing: [] }
+      : opts.toolProfile
+    : resolveToolProfile(env);
+  const allToolDefs = opts.tools ?? CORE_MCP_TOOLS;
+  const toolDefs =
+    opts.tools !== undefined
+      ? opts.tools
+      : profileInfo.profile === 'write'
+        ? allToolDefs
+        : toolsForProfile('read-only', allToolDefs);
   const toolByName = new Map(toolDefs.map((t) => [t.name, t]));
+  const allToolByName = new Map(allToolDefs.map((t) => [t.name, t]));
   const structuredJson =
     opts.structuredJson === true ||
     opts.env?.KB_MCP_STRUCTURED_JSON === '1' ||
@@ -287,6 +303,22 @@ export function createRequestHandler(opts = {}) {
     }
     const toolDef = toolByName.get(params.name);
     if (!toolDef) {
+      if (allToolByName.has(params.name)) {
+        const err = new ToolError(
+          `Tool '${params.name}' is not available in the '${profileInfo.profile}' profile`,
+          { code: 'KB_TOOL_NOT_AVAILABLE_IN_PROFILE' }
+        );
+        log({ event: 'tool.error', tool: params.name, code: err.code });
+        return resultResponse(id, {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ error: { code: err.code, message: err.message }, tool: params.name }),
+            },
+          ],
+          isError: true,
+        });
+      }
       throw new JsonRpcError(`Unknown tool '${params.name}'`, JSONRPC_ERROR_CODES.INVALID_PARAMS, {
         code: 'KB_TOOL_UNKNOWN',
       });
@@ -410,7 +442,25 @@ export function runStdioServer(opts = {}) {
         };
   const log = opts.log ?? ((entry) => process.stderr.write(`${JSON.stringify(entry)}\n`));
   const parser = createFrameParser({ maxFrameBytes: opts.maxFrameBytes ?? MAX_FRAME_BYTES });
-  const handle = createRequestHandler(opts);
+  const env = opts.env ?? process.env;
+  const profileInfo = opts.toolProfile
+    ? typeof opts.toolProfile === 'string'
+      ? { profile: opts.toolProfile, workspaceRoot: null, missing: [] }
+      : opts.toolProfile
+    : resolveToolProfile(env);
+  const rawDispatcher = opts.dispatcher;
+  const effectiveDispatcher =
+    rawDispatcher && typeof rawDispatcher[MCP_ENFORCE_PROFILE_SYMBOL] === 'function'
+      ? rawDispatcher[MCP_ENFORCE_PROFILE_SYMBOL]({
+          enforceMcpProfile: true,
+          toolProfile: profileInfo,
+        })
+      : rawDispatcher;
+  const handle = createRequestHandler({
+    ...opts,
+    dispatcher: effectiveDispatcher,
+    toolProfile: profileInfo,
+  });
   const queue = [];
   let draining = false;
   let inputEnded = false;
@@ -508,7 +558,16 @@ export function runStdioServer(opts = {}) {
   input.once('end', onEnd);
   input.on('error', onError);
 
-  log({ event: 'server.start', name: opts.serverName ?? 'kb', tools: CORE_TOOL_NAMES.length });
+  const activeToolCount =
+    profileInfo.profile === 'write'
+      ? CORE_TOOL_NAMES.length
+      : toolsForProfile('read-only').length;
+  log({
+    event: 'server.start',
+    name: opts.serverName ?? 'kb',
+    tools: activeToolCount,
+    profile: profileInfo.profile,
+  });
 
   return {
     handle,

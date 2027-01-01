@@ -720,4 +720,42 @@ describe('PA-035: bin/kb.mjs launcher & kb CLI (TC-P1-07)', () => {
     assert.doesNotMatch(res.stdout, /BEGIN [A-Z ]*PRIVATE KEY/);
     assert.doesNotMatch(res.stderr, /BEGIN [A-Z ]*PRIVATE KEY/);
   });
+
+  it('PA-065/PA-067: keeps one-step local entry save and source remove without MCP profile env vars', async () => {
+    const bareDir = path.join(sandbox.root, 'cli-neutral.git');
+    const cleanEnv = { KB_MCP_ENABLE_WRITES: '', KB_MCP_WORKSPACE_ROOT: '' };
+    const init = await runKb(['--home', sandbox.kbHome, 'source', 'init', 'cli-neutral', '--dir', bareDir, '--json'], {
+      env: cleanEnv,
+    });
+    assert.equal(init.code, 0, init.stderr);
+
+    const save = await runKb(
+      [
+        '--home',
+        sandbox.kbHome,
+        'entry',
+        'save',
+        '--source',
+        'cli-neutral',
+        '--entry-id',
+        'cli-neutral/hello',
+        '--title',
+        'Hello',
+        '--category',
+        'ops',
+        '--body',
+        '# Hello\n',
+        '--json',
+      ],
+      { env: cleanEnv }
+    );
+    assert.equal(save.code, 0, save.stderr);
+    assert.equal(parseJson(save.stdout).result.ok, true);
+
+    const rm = await runKb(['--home', sandbox.kbHome, 'source', 'remove', 'cli-neutral', '--json'], {
+      env: cleanEnv,
+    });
+    assert.equal(rm.code, 0, rm.stderr);
+    assert.equal(parseJson(rm.stdout).result.removed, true);
+  });
 });

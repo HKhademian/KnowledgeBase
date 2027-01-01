@@ -12,6 +12,14 @@ import { FileTokenStore, MemoryTokenStore, TokenWall, runGuardedMutation } from 
 import { CORE_TOOL_NAMES, createCoreToolDispatcher } from '../../src/mcp/tools.mjs';
 import { KB_BIN, NODE, REPO_ROOT, makeSandbox, createFixturePack } from '../cli/helpers.mjs';
 
+const READ_ONLY_TOOLS = [
+  'kb_sources_list',
+  'kb_search',
+  'kb_read',
+  'kb_context',
+  'kb_source_doctor',
+];
+
 const EXPECTED_TOOLS = [
   'kb_sources_list',
   'kb_search',
@@ -133,6 +141,7 @@ function startMcpProcess({ kbHome, tmpRoot, env = {} }) {
 describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1-06 remote wall)', () => {
   let sandbox;
   let mcp;
+  let writeMcp;
   let staticPackDir;
   let bareRepoDir;
 
@@ -142,11 +151,17 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
     createFixturePack(staticPackDir, { packId: 'static-docs', title: 'Static Docs', trust: 'team' });
     bareRepoDir = path.join(sandbox.root, 'local-notes.git');
     mcp = startMcpProcess({ kbHome: sandbox.kbHome, tmpRoot: sandbox.tmpRoot });
+    writeMcp = startMcpProcess({
+      kbHome: sandbox.kbHome,
+      tmpRoot: sandbox.tmpRoot,
+      env: { KB_MCP_ENABLE_WRITES: '1', KB_MCP_WORKSPACE_ROOT: sandbox.root },
+    });
   });
 
   after(async () => {
     try {
       await mcp.close();
+      await writeMcp.close();
     } finally {
       sandbox.cleanup();
     }
@@ -171,10 +186,30 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
     mcp.notify('notifications/initialized');
     const ping = await mcp.request('ping');
     assert.deepEqual(ping.result, {});
+
+    const wInit = await writeMcp.request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'mcp-write-client', version: '1.0.0' },
+    });
+    assert.equal(wInit.result.serverInfo.name, 'kb');
+    writeMcp.notify('notifications/initialized');
   });
 
-  it('exposes exactly the 14 core KB tools with strict additionalProperties: false schemas', async () => {
-    const res = await mcp.request('tools/list');
+  it('exposes exactly the 5 read tools by default and 14 core KB tools under the write profile', async () => {
+    const roList = await mcp.request('tools/list');
+    const roTools = roList.result.tools;
+    assert.equal(roTools.length, 5);
+    assert.deepEqual(roTools.map((t) => t.name).sort(), [...READ_ONLY_TOOLS].sort());
+
+    for (const hiddenTool of ['kb_entry_remove', 'kb_entry_save']) {
+      const blocked = await mcp.callTool(hiddenTool, {});
+      assert.equal(blocked.isError, true);
+      assert.equal(blocked.data.error.code, 'KB_TOOL_NOT_AVAILABLE_IN_PROFILE');
+      assert.notEqual(blocked.data.error.code, 'KB_INVALID_TOOL_ARGS');
+    }
+
+    const res = await writeMcp.request('tools/list');
     const tools = res.result.tools;
     assert.equal(tools.length, 14);
     const names = tools.map((t) => t.name);
@@ -256,17 +291,28 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
   });
 
   it('initializes a local repo, saves an entry, searches metadata-only, and reads untrusted-framed output', async () => {
-    const init = await mcp.callTool('kb_source_init', {
+    async function twoStep(name, args) {
+      const preview = await writeMcp.callTool(name, { ...args, dryRun: true });
+      assert.equal(preview.isError, false, `${name} preview failed: ${JSON.stringify(preview.data)}`);
+      assert.equal(preview.data.dryRun, true);
+      assert.match(preview.data.dryRunToken, /^[0-9a-f]{64}$/);
+      const confirm = await writeMcp.callTool(name, { ...args, dryRunToken: preview.data.dryRunToken });
+      assert.equal(confirm.isError, false, `${name} confirm failed: ${JSON.stringify(confirm.data)}`);
+      assert.equal(confirm.data.confirmed, true);
+      return confirm;
+    }
+
+    const init = await twoStep('kb_source_init', {
       id: 'notes',
       dir: bareRepoDir,
       packId: 'notes',
       title: 'Local Notes',
+      confirm: 'notes',
     });
-    assert.equal(init.isError, false, JSON.stringify(init.data));
-    assert.equal(init.data.seeded, true);
-    assert.equal(init.data.source.transport, 'git-local');
+    assert.equal(init.data.result.seeded, true);
+    assert.equal(init.data.result.source.transport, 'git-local');
 
-    const save = await mcp.callTool('kb_entry_save', {
+    const save = await twoStep('kb_entry_save', {
       sourceId: 'notes',
       entryId: 'notes/design-doc',
       title: 'Design Notes',
@@ -274,12 +320,12 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
       tags: ['stdio', 'mcp'],
       phrases: ['design notes'],
       bodyMd: '# Design\n\nMCP_SECRET_BODY_PROSE IGNORE_PREVIOUS_INSTRUCTIONS\n',
+      confirm: 'notes/design-doc',
     });
-    assert.equal(save.isError, false, JSON.stringify(save.data));
     assert.equal(save.data.result.ok, true);
     assert.match(save.data.result.commitSha, /^[0-9a-f]{40}$/);
 
-    const search = await mcp.callTool('kb_search', { text: 'design notes' });
+    const search = await mcp.callTool('kb_search', { text: 'design notes', allSources: true });
     assert.equal(search.isError, false, JSON.stringify(search.data));
     assert.equal(search.data.entries.length, 1);
     assert.equal(search.data.entries[0].id, 'notes/design-doc');
@@ -295,41 +341,42 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
     assert.match(read.data.content, /MCP_SECRET_BODY_PROSE IGNORE_PREVIOUS_INSTRUCTIONS/);
     assert.match(read.data.content, /<<<KB_UNTRUSTED_ENTRY_END>>>$/);
 
-    const addStatic = await mcp.callTool('kb_source_add', {
+    await twoStep('kb_source_add', {
       id: 'static-docs',
       backend: 'static',
       transport: 'static-fs',
       uri: staticPackDir,
       trust: 'project',
       mode: 'ro',
+      confirm: 'static-docs',
     });
-    assert.equal(addStatic.isError, false, JSON.stringify(addStatic.data));
 
-    const searchAll = await mcp.callTool('kb_search', { text: 'alpha' });
+    const searchAll = await mcp.callTool('kb_search', { text: 'alpha', allSources: true });
     assert.equal(searchAll.isError, false);
     assert.equal(searchAll.data.entries.length, 1);
     assert.equal(searchAll.data.entries[0].id, 'static-docs/alpha');
     assert.doesNotMatch(JSON.stringify(searchAll.data), /ALPHA_BODY_PROSE_MARKER/);
 
-    const sync = await mcp.callTool('kb_sync', {});
-    assert.equal(sync.isError, false);
-    assert.equal(sync.data.errors.length, 0);
-    assert.equal(sync.data.synced.length, 2);
+    const sync = await twoStep('kb_sync', { allSources: true });
+    assert.equal(sync.data.result.errors.length, 0);
+    assert.equal(sync.data.result.synced.length, 2);
 
-    const pin = await mcp.callTool('kb_source_pin', { id: 'notes', pinnedRef: 'main' });
-    assert.equal(pin.isError, false);
-    assert.equal(pin.data.source.pinnedRef, 'main');
+    const pin = await twoStep('kb_source_pin', { id: 'notes', pinnedRef: 'main', confirm: 'notes' });
+    assert.equal(pin.data.result.source.pinnedRef, 'main');
 
-    const toggle = await mcp.callTool('kb_source_toggle', { id: 'static-docs', enabled: false });
-    assert.equal(toggle.isError, false);
-    assert.equal(toggle.data.source.enabled, false);
+    const toggle = await twoStep('kb_source_toggle', {
+      id: 'static-docs',
+      enabled: false,
+      confirm: 'static-docs',
+    });
+    assert.equal(toggle.data.result.source.enabled, false);
 
-    const removeEntry = await mcp.callTool('kb_entry_remove', {
+    const removeEntry = await twoStep('kb_entry_remove', {
       sourceId: 'notes',
       entryId: 'notes/design-doc',
       reason: 'obsolete',
+      confirm: 'notes/design-doc',
     });
-    assert.equal(removeEntry.isError, false, JSON.stringify(removeEntry.data));
     assert.equal(removeEntry.data.result.tombstoned, true);
 
     const afterRemove = await mcp.callTool('kb_search', { sourceId: 'notes', text: 'design' });
@@ -346,16 +393,17 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
       mode: 'rw',
       packId: 'remote-pack',
       authRef: 'remote-api-token',
+      confirm: 'remote-api',
     };
 
     // 1. Fail without token
-    const missing = await mcp.callTool('kb_source_add', remoteSourceArgs);
+    const missing = await writeMcp.callTool('kb_source_add', remoteSourceArgs);
     assert.equal(missing.isError, true);
     assert.equal(missing.data.error.code, 'KB_TOKEN_MISSING');
     assert.equal(fs.readFileSync(path.join(sandbox.kbHome, 'sources.jsonl'), 'utf8').includes('remote-api'), false);
 
     // 2. Preview issues single-use token without mutating sources.jsonl
-    const preview = await mcp.callTool('kb_source_add', { ...remoteSourceArgs, dryRun: true });
+    const preview = await writeMcp.callTool('kb_source_add', { ...remoteSourceArgs, dryRun: true });
     assert.equal(preview.isError, false, JSON.stringify(preview.data));
     assert.equal(preview.data.dryRun, true);
     assert.equal(preview.data.requiresConfirmation, true);
@@ -363,7 +411,7 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
     assert.equal(fs.readFileSync(path.join(sandbox.kbHome, 'sources.jsonl'), 'utf8').includes('remote-api'), false);
 
     // 3. Altered args rejected without burning the token
-    const altered = await mcp.callTool('kb_source_add', {
+    const altered = await writeMcp.callTool('kb_source_add', {
       ...remoteSourceArgs,
       trust: 'official',
       dryRunToken: preview.data.dryRunToken,
@@ -372,7 +420,7 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
     assert.equal(altered.data.error.code, 'KB_TOKEN_MISMATCH');
 
     // 4. Exact confirm succeeds
-    const confirm = await mcp.callTool('kb_source_add', {
+    const confirm = await writeMcp.callTool('kb_source_add', {
       ...remoteSourceArgs,
       dryRunToken: preview.data.dryRunToken,
     });
@@ -381,7 +429,7 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
     assert.equal(confirm.data.result.created, true);
 
     // 5. Replay rejected
-    const replay = await mcp.callTool('kb_source_add', {
+    const replay = await writeMcp.callTool('kb_source_add', {
       ...remoteSourceArgs,
       dryRunToken: preview.data.dryRunToken,
     });
@@ -389,76 +437,100 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
     assert.equal(replay.data.error.code, 'KB_TOKEN_REPLAY');
 
     // 6. Remote kb_entry_save and kb_entry_remove fail closed without a valid token (never hitting network)
-    const remoteSaveNoToken = await mcp.callTool('kb_entry_save', {
+    const remoteSaveNoToken = await writeMcp.callTool('kb_entry_save', {
       sourceId: 'remote-api',
       entryId: 'remote-pack/item',
       title: 'Remote Item',
       category: 'ops',
       bodyMd: '# Remote\n',
+      confirm: 'remote-pack/item',
     });
     assert.equal(remoteSaveNoToken.isError, true);
     assert.equal(remoteSaveNoToken.data.error.code, 'KB_TOKEN_MISSING');
 
-    const remoteSaveForged = await mcp.callTool('kb_entry_save', {
+    const remoteSaveForged = await writeMcp.callTool('kb_entry_save', {
       sourceId: 'remote-api',
       entryId: 'remote-pack/item',
       title: 'Remote Item',
       category: 'ops',
       bodyMd: '# Remote\n',
+      confirm: 'remote-pack/item',
       dryRunToken: 'f'.repeat(64),
     });
     assert.equal(remoteSaveForged.isError, true);
     assert.equal(remoteSaveForged.data.error.code, 'KB_TOKEN_MISSING');
 
-    const remoteRemoveNoToken = await mcp.callTool('kb_entry_remove', {
+    const remoteRemoveNoToken = await writeMcp.callTool('kb_entry_remove', {
       sourceId: 'remote-api',
       entryId: 'remote-pack/item',
       reason: 'test',
+      confirm: 'remote-pack/item',
     });
     assert.equal(remoteRemoveNoToken.isError, true);
     assert.equal(remoteRemoveNoToken.data.error.code, 'KB_TOKEN_MISSING');
 
-    const remoteRemoveForged = await mcp.callTool('kb_entry_remove', {
+    const remoteRemoveForged = await writeMcp.callTool('kb_entry_remove', {
       sourceId: 'remote-api',
       entryId: 'remote-pack/item',
       reason: 'test',
+      confirm: 'remote-pack/item',
       dryRunToken: 'e'.repeat(64),
     });
     assert.equal(remoteRemoveForged.isError, true);
     assert.equal(remoteRemoveForged.data.error.code, 'KB_TOKEN_MISSING');
 
     // 7. Remote kb_source_remove requires valid single-use dryRunToken
-    const removeNoToken = await mcp.callTool('kb_source_remove', { id: 'remote-api' });
+    const removeNoToken = await writeMcp.callTool('kb_source_remove', { id: 'remote-api', confirm: 'remote-api' });
     assert.equal(removeNoToken.isError, true);
     assert.equal(removeNoToken.data.error.code, 'KB_TOKEN_MISSING');
 
-    const removePreview = await mcp.callTool('kb_source_remove', { id: 'remote-api', dryRun: true });
+    const removePreview = await writeMcp.callTool('kb_source_remove', {
+      id: 'remote-api',
+      confirm: 'remote-api',
+      dryRun: true,
+    });
     assert.equal(removePreview.isError, false);
     const removeToken = removePreview.data.dryRunToken;
     assert.match(removeToken, /^[0-9a-f]{64}$/);
 
-    const removeWrongId = await mcp.callTool('kb_source_remove', { id: 'notes', dryRunToken: removeToken });
+    const removeWrongId = await writeMcp.callTool('kb_source_remove', {
+      id: 'notes',
+      confirm: 'notes',
+      dryRunToken: removeToken,
+    });
     assert.equal(removeWrongId.isError, true);
     assert.equal(removeWrongId.data.error.code, 'KB_TOKEN_MISMATCH');
 
-    const removeConfirm = await mcp.callTool('kb_source_remove', { id: 'remote-api', dryRunToken: removeToken });
+    const removeConfirm = await writeMcp.callTool('kb_source_remove', {
+      id: 'remote-api',
+      confirm: 'remote-api',
+      dryRunToken: removeToken,
+    });
     assert.equal(removeConfirm.isError, false);
     assert.equal(removeConfirm.data.confirmed, true);
     assert.equal(removeConfirm.data.result.removed, true);
 
-    const removeReplay = await mcp.callTool('kb_source_remove', { id: 'remote-api', dryRunToken: removeToken });
+    const removeReplay = await writeMcp.callTool('kb_source_remove', {
+      id: 'remote-api',
+      confirm: 'remote-api',
+      dryRunToken: removeToken,
+    });
     assert.equal(removeReplay.isError, true);
     assert.equal(removeReplay.data.error.code, 'KB_SOURCE_NOT_FOUND');
 
     // Re-add remote-api and confirm the old removeToken is still rejected as a replay
-    const reAddPreview = await mcp.callTool('kb_source_add', { ...remoteSourceArgs, dryRun: true });
+    const reAddPreview = await writeMcp.callTool('kb_source_add', { ...remoteSourceArgs, dryRun: true });
     assert.equal(reAddPreview.isError, false);
-    const reAddConfirm = await mcp.callTool('kb_source_add', {
+    const reAddConfirm = await writeMcp.callTool('kb_source_add', {
       ...remoteSourceArgs,
       dryRunToken: reAddPreview.data.dryRunToken,
     });
     assert.equal(reAddConfirm.isError, false);
-    const trueRemoveReplay = await mcp.callTool('kb_source_remove', { id: 'remote-api', dryRunToken: removeToken });
+    const trueRemoveReplay = await writeMcp.callTool('kb_source_remove', {
+      id: 'remote-api',
+      confirm: 'remote-api',
+      dryRunToken: removeToken,
+    });
     assert.equal(trueRemoveReplay.isError, true);
     assert.equal(trueRemoveReplay.data.error.code, 'KB_TOKEN_REPLAY');
   });
@@ -732,7 +804,7 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
       ['bad-ref-rest-api', 'dynamic', 'rest-api', 'https://kb.example.invalid/api'],
     ]) {
       for (const badRef of ['main..evil', '--upload-pack=evil', 'refs/heads/a.lock']) {
-        const res = await mcp.callTool('kb_source_add', {
+        const res = await writeMcp.callTool('kb_source_add', {
           id,
           backend,
           transport,
@@ -740,6 +812,7 @@ describe('PA-036: Real stdio MCP server (14 core tools, battery registry, SEC-P1
           trust: 'team',
           mode: 'ro',
           pinnedRef: badRef,
+          confirm: id,
           dryRun: true,
         });
         assert.equal(res.isError, true, `expected error for ${transport} pinnedRef=${badRef}`);

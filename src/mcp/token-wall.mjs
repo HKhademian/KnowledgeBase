@@ -424,6 +424,17 @@ export class TokenWall {
         code: 'KB_TOKEN_MISMATCH',
       });
     }
+    if (
+      opts &&
+      opts.entryId !== undefined &&
+      isPlainObject(record.attachments) &&
+      typeof record.attachments.entryId === 'string' &&
+      !timingSafeEqualString(record.attachments.entryId, opts.entryId)
+    ) {
+      throw new TokenWallError('dryRunToken does not match bound entryId', {
+        code: 'KB_TOKEN_MISMATCH',
+      });
+    }
   }
 
   consume(token, operation, args) {

@@ -208,6 +208,16 @@ describe('multi-instance MCP stdio routing and host writer server naming', () =>
     });
     assert.equal(workInit.result.serverInfo.name, 'kb-work');
     assert.equal(workInit.result.serverInfo.metadata.instance, 'work');
+
+    const defaultSearch = await defaultMcp.callTool('kb_search', { allSources: true });
+    assert.equal(defaultSearch.isError, false);
+    assert.equal(defaultSearch.data.sources[0].scope.instance, 'default');
+    const workSearch = await workMcp.callTool('kb_search', { allSources: true });
+    assert.equal(workSearch.isError, false);
+    assert.equal(workSearch.data.sources[0].scope.instance, 'work');
+    const envDoctor = await envMcp.callTool('kb_source_doctor', { id: 'work-source' });
+    assert.equal(envDoctor.isError, false);
+    assert.equal(envDoctor.data.scope.instance, 'work');
   });
 
   it('rejects an invalid --instance for mcp with E_INVALID_INSTANCE and zero writes', async () => {

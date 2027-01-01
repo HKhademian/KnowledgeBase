@@ -682,6 +682,30 @@ export const PROVENANCE_ROW_SCHEMA = Object.freeze({
   }),
 });
 
+export const TOOL_SURFACE_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/toolSurface',
+  type: 'object',
+  additionalProperties: false,
+  required: ['name', 'access', 'requiresScope', 'confirm', 'workspaceBound'],
+  properties: Object.freeze({
+    name: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    access: Object.freeze({
+      type: 'string',
+      enum: Object.freeze(['read', 'write', 'destructive', 'sync']),
+    }),
+    requiresScope: Object.freeze({
+      type: 'array',
+      uniqueItems: true,
+      items: Object.freeze({
+        type: 'string',
+        enum: Object.freeze(['sourceId', 'entryId', 'workspaceRoot', 'instance']),
+      }),
+    }),
+    confirm: Object.freeze({ type: 'string', enum: Object.freeze(['none', 'exact-id']) }),
+    workspaceBound: Object.freeze({ type: 'boolean' }),
+  }),
+});
+
 export const SCHEMAS = Object.freeze({
   pack: PACK_SCHEMA,
   header: HEADER_SCHEMA,
@@ -694,6 +718,7 @@ export const SCHEMAS = Object.freeze({
   provenanceRow: PROVENANCE_ROW_SCHEMA,
   catalog: CATALOG_SCHEMA,
   source: SOURCE_SCHEMA,
+  toolSurface: TOOL_SURFACE_SCHEMA,
   endpoint: ENDPOINT_SCHEMA,
 });
 
@@ -894,6 +919,19 @@ function validateNode(schema, value, pointer, errors, ctx = { persisted: false }
     if (schema.maxItems !== undefined && value.length > schema.maxItems) {
       errors.push({ path: pointer, message: `must have at most ${schema.maxItems} item(s)` });
     }
+    if (schema.uniqueItems === true) {
+      const seen = new Set();
+      for (let i = 0; i < value.length; i += 1) {
+        const item = value[i];
+        const key =
+          typeof item === 'object' && item !== null ? JSON.stringify(item) : `${typeof item}:${String(item)}`;
+        if (seen.has(key)) {
+          errors.push({ path: `${pointer}[${i}]`, message: 'array items must be unique' });
+          break;
+        }
+        seen.add(key);
+      }
+    }
     if (schema.items) {
       for (let i = 0; i < value.length; i += 1) {
         validateNode(schema.items, value[i], `${pointer}[${i}]`, errors, ctx);
@@ -959,6 +997,18 @@ function validateNode(schema, value, pointer, errors, ctx = { persisted: false }
       errors.push({
         path: `${pointer}.replacedBy`,
         message: 'is required when reasonCode is superseded',
+      });
+    }
+
+    if (
+      schema.$id === 'kb://schemas/toolSurface' &&
+      typeof value.access === 'string' &&
+      value.access !== 'read' &&
+      value.workspaceBound !== true
+    ) {
+      errors.push({
+        path: `${pointer}.workspaceBound`,
+        message: `must be true for non-read access '${value.access}'`,
       });
     }
 

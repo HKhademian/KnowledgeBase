@@ -58,11 +58,14 @@ import { assertMirrorDeletable, removeMirrorSafely, resolveMirrorPath } from '..
 import { extractOrigin } from '../security/ssrf-guard.mjs';
 import { TokenWall, TokenWallError, runGuardedMutation } from './token-wall.mjs';
 import {
+  assertPathInsideWorkspace,
+  canonicalizeWorkspaceRoot,
   createDriverFactory,
   createRuntimeDaemonClient,
   findSourceById,
   isRemoteSource,
   kbHomeOf,
+  resolveToolProfile,
   validateLocalDirectory,
 } from './runtime.mjs';
 
@@ -81,6 +84,7 @@ export const LEAN_SEARCH_FIELDS = Object.freeze([
   'byteLength',
 ]);
 export const ENVELOPE_META_SYMBOL = Symbol.for('kb.envelopeMeta');
+export const MCP_ENFORCE_PROFILE_SYMBOL = Symbol.for('kb.mcpEnforceProfile');
 
 export function approxTokens(bytes) {
   return Math.ceil(Number(bytes) / 4);
@@ -144,8 +148,26 @@ const DRY_RUN_PROPS = Object.freeze({
   dryRun: Object.freeze({ type: 'boolean' }),
   dryRunToken: Object.freeze({ type: 'string', pattern: '^[0-9a-f]{64}$' }),
 });
+const CONFIRM_PROP = Object.freeze({ type: 'string', minLength: 1, maxLength: 256 });
+const TOOL_SURFACE_MAP = new Map();
 
-function defineTool(name, description, properties, required) {
+export function validateToolSurface(surface) {
+  const result = validateSchema('toolSurface', surface);
+  if (!result.ok) {
+    const detail = result.errors.map((e) => `${e.path} ${e.message}`).join('; ');
+    throw new ToolError(`Invalid tool surface: ${detail}`, {
+      code: 'KB_TOOL_SURFACE_INVALID',
+    });
+  }
+  return Object.freeze({
+    ...surface,
+    requiresScope: Object.freeze([...surface.requiresScope]),
+  });
+}
+
+function defineTool(name, description, properties, required, surface) {
+  const validated = validateToolSurface({ name, ...surface });
+  TOOL_SURFACE_MAP.set(name, validated);
   return Object.freeze({
     name,
     description,
@@ -170,13 +192,15 @@ export const CORE_MCP_TOOLS = Object.freeze([
       profile: { type: 'string', minLength: 1, maxLength: 128 },
       enabledOnly: { type: 'boolean' },
     },
-    []
+    [],
+    { access: 'read', requiresScope: ['instance'], confirm: 'none', workspaceBound: false }
   ),
   defineTool(
     'kb_search',
     'Search entry metadata with paging.',
     {
       sourceId: SOURCE_ID_PROP,
+      allSources: { type: 'boolean' },
       text: { type: 'string' },
       category: { type: 'string' },
       tag: { type: 'string' },
@@ -195,7 +219,8 @@ export const CORE_MCP_TOOLS = Object.freeze([
       includeTombstoned: { type: 'boolean' },
       publicOnly: { type: 'boolean' },
     },
-    []
+    [],
+    { access: 'read', requiresScope: ['sourceId'], confirm: 'none', workspaceBound: false }
   ),
   defineTool(
     'kb_read',
@@ -210,13 +235,26 @@ export const CORE_MCP_TOOLS = Object.freeze([
       cursor: { type: 'string' },
       publicOnly: { type: 'boolean' },
     },
-    ['sourceId', 'entryId']
+    ['sourceId', 'entryId'],
+    { access: 'read', requiresScope: ['sourceId', 'entryId'], confirm: 'none', workspaceBound: false }
   ),
-  defineTool('kb_context', 'Fill a token budget from briefs and outlines.', {
-    budget: { type: 'integer', minimum: 1 },
-    sourceId: SOURCE_ID_PROP,
-  }, []),
-  defineTool('kb_sync', 'Sync sources.', { sourceId: SOURCE_ID_PROP }, []),
+  defineTool(
+    'kb_context',
+    'Fill a token budget from briefs and outlines.',
+    {
+      budget: { type: 'integer', minimum: 1 },
+      sourceId: SOURCE_ID_PROP,
+    },
+    [],
+    { access: 'read', requiresScope: ['sourceId', 'entryId'], confirm: 'none', workspaceBound: false }
+  ),
+  defineTool(
+    'kb_sync',
+    'Sync sources.',
+    { sourceId: SOURCE_ID_PROP, allSources: { type: 'boolean' }, ...DRY_RUN_PROPS },
+    [],
+    { access: 'sync', requiresScope: ['sourceId'], confirm: 'none', workspaceBound: true }
+  ),
   defineTool(
     'kb_source_init',
     'Init a local git source.',
@@ -225,8 +263,11 @@ export const CORE_MCP_TOOLS = Object.freeze([
       dir: { type: 'string' },
       packId: ID_PROP,
       title: { type: 'string', maxLength: TITLE_MAX_LENGTH },
+      confirm: CONFIRM_PROP,
+      ...DRY_RUN_PROPS,
     },
-    ['id', 'dir']
+    ['id', 'dir'],
+    { access: 'write', requiresScope: ['workspaceRoot'], confirm: 'exact-id', workspaceBound: true }
   ),
   defineTool(
     'kb_source_add',
@@ -249,37 +290,60 @@ export const CORE_MCP_TOOLS = Object.freeze([
       label: { type: 'string' },
       originAllowlist: { type: 'array', items: { type: 'string' } },
       timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
+      confirm: CONFIRM_PROP,
       ...DRY_RUN_PROPS,
     },
-    ['id', 'backend', 'transport', 'uri', 'trust', 'mode']
+    ['id', 'backend', 'transport', 'uri', 'trust', 'mode'],
+    { access: 'write', requiresScope: ['sourceId', 'workspaceRoot'], confirm: 'exact-id', workspaceBound: true }
   ),
-  defineTool('kb_source_update', 'Update a source.', {
-    id: SOURCE_ID_PROP,
-    label: { type: 'string' },
-    tags: STRING_LIST,
-    timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
-    pinnedRef: Object.freeze({ oneOf: Object.freeze([SAFE_REF, Object.freeze({ type: 'null' })]) }),
-    enabled: { type: 'boolean' },
-    ...DRY_RUN_PROPS,
-  }, ['id']),
-  defineTool('kb_source_doctor', 'Check source health.', { id: SOURCE_ID_PROP }, ['id']),
+  defineTool(
+    'kb_source_update',
+    'Update a source.',
+    {
+      id: SOURCE_ID_PROP,
+      label: { type: 'string' },
+      tags: STRING_LIST,
+      timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
+      pinnedRef: Object.freeze({ oneOf: Object.freeze([SAFE_REF, Object.freeze({ type: 'null' })]) }),
+      enabled: { type: 'boolean' },
+      confirm: CONFIRM_PROP,
+      ...DRY_RUN_PROPS,
+    },
+    ['id'],
+    { access: 'write', requiresScope: ['sourceId'], confirm: 'exact-id', workspaceBound: true }
+  ),
+  defineTool(
+    'kb_source_doctor',
+    'Check source health.',
+    { id: SOURCE_ID_PROP },
+    ['id'],
+    { access: 'read', requiresScope: ['sourceId'], confirm: 'none', workspaceBound: false }
+  ),
   defineTool(
     'kb_source_remove',
     'Remove a source.',
-    { id: SOURCE_ID_PROP, ...DRY_RUN_PROPS },
-    ['id']
+    { id: SOURCE_ID_PROP, confirm: CONFIRM_PROP, ...DRY_RUN_PROPS },
+    ['id'],
+    { access: 'destructive', requiresScope: ['sourceId'], confirm: 'exact-id', workspaceBound: true }
   ),
   defineTool(
     'kb_source_pin',
     'Pin a source ref.',
-    { id: SOURCE_ID_PROP, pinnedRef: { oneOf: Object.freeze([SAFE_REF, Object.freeze({ type: 'null' })]) } },
-    ['id', 'pinnedRef']
+    {
+      id: SOURCE_ID_PROP,
+      pinnedRef: { oneOf: Object.freeze([SAFE_REF, Object.freeze({ type: 'null' })]) },
+      confirm: CONFIRM_PROP,
+      ...DRY_RUN_PROPS,
+    },
+    ['id', 'pinnedRef'],
+    { access: 'write', requiresScope: ['sourceId'], confirm: 'exact-id', workspaceBound: true }
   ),
   defineTool(
     'kb_source_toggle',
     'Toggle a source.',
-    { id: SOURCE_ID_PROP, enabled: { type: 'boolean' } },
-    ['id', 'enabled']
+    { id: SOURCE_ID_PROP, enabled: { type: 'boolean' }, confirm: CONFIRM_PROP, ...DRY_RUN_PROPS },
+    ['id', 'enabled'],
+    { access: 'write', requiresScope: ['sourceId'], confirm: 'exact-id', workspaceBound: true }
   ),
   defineTool(
     'kb_entry_save',
@@ -300,9 +364,11 @@ export const CORE_MCP_TOOLS = Object.freeze([
       branch: { type: 'string' },
       ifSha256: { type: 'string' },
       ifAbsent: { type: 'boolean' },
+      confirm: CONFIRM_PROP,
       ...DRY_RUN_PROPS,
     },
-    ['sourceId', 'entryId', 'title', 'category', 'bodyMd']
+    ['sourceId', 'entryId', 'title', 'category', 'bodyMd'],
+    { access: 'write', requiresScope: ['sourceId', 'entryId', 'workspaceRoot'], confirm: 'exact-id', workspaceBound: true }
   ),
   defineTool(
     'kb_entry_remove',
@@ -315,14 +381,24 @@ export const CORE_MCP_TOOLS = Object.freeze([
       targetTrust: { type: 'string', enum: TRUST_ENUM },
       emitterTrust: { type: 'string', enum: TRUST_ENUM },
       branch: { type: 'string' },
+      confirm: CONFIRM_PROP,
       ...DRY_RUN_PROPS,
     },
-    ['sourceId', 'entryId']
+    ['sourceId', 'entryId'],
+    { access: 'destructive', requiresScope: ['sourceId', 'entryId'], confirm: 'exact-id', workspaceBound: true }
   ),
 ]);
 
+export const TOOL_SURFACES = Object.freeze(Object.fromEntries(TOOL_SURFACE_MAP.entries()));
 export const CORE_TOOL_NAMES = Object.freeze(CORE_MCP_TOOLS.map((t) => t.name));
 const TOOL_BY_NAME = new Map(CORE_MCP_TOOLS.map((t) => [t.name, t]));
+
+export function toolsForProfile(profile = 'read-only', tools = CORE_MCP_TOOLS) {
+  if (profile === 'write') return tools;
+  return Object.freeze(
+    tools.filter((tool) => TOOL_SURFACE_MAP.get(tool.name)?.access === 'read')
+  );
+}
 
 const LEAN_ENTRY_KEYS = Object.freeze([
   'id',
@@ -515,14 +591,74 @@ export function createCoreToolDispatcher(opts = {}) {
     if (Array.isArray(opts.publicIds) && id && !opts.publicIds.includes(id)) return true;
     return false;
   };
+  const enforceMcpProfile = opts.enforceMcpProfile === true;
+  const profileInfo = enforceMcpProfile
+    ? opts.toolProfile
+      ? typeof opts.toolProfile === 'string'
+        ? { profile: opts.toolProfile, workspaceRoot: null, missing: [] }
+        : opts.toolProfile
+      : resolveToolProfile(opts.env ?? process.env)
+    : null;
+  const workspaceRoot =
+    opts.workspaceRoot !== undefined && opts.workspaceRoot !== null
+      ? canonicalizeWorkspaceRoot(opts.workspaceRoot)
+      : profileInfo?.workspaceRoot ?? null;
   const wall =
     opts.wall ??
     new TokenWall({ store: opts.tokenStore ?? undefined, defaultTtlMs: opts.dryRunTtlMs });
-  const factory = createDriverFactory({ ...opts, wall });
-  const daemonClient = createRuntimeDaemonClient(opts);
+  const factory = opts.factory ?? createDriverFactory({ ...opts, wall });
+  const daemonClient =
+    opts.daemonClient !== undefined ? opts.daemonClient : createRuntimeDaemonClient(opts);
   const log = typeof opts.log === 'function' ? opts.log : () => {};
 
   const listSources = () => readSources(homeOpts);
+
+  function buildScope(source, { packId = null, activeSha = null } = {}) {
+    return {
+      sourceId: source.id,
+      packId: packId ?? source.packId ?? null,
+      activeSha: activeSha ?? null,
+      instance,
+    };
+  }
+
+  function buildWriteDisabledError() {
+    const missing = Array.isArray(profileInfo?.missing) ? profileInfo.missing : [];
+    const detail =
+      missing.length > 0
+        ? `missing or invalid: ${missing.join(', ')}`
+        : 'requires KB_MCP_ENABLE_WRITES and KB_MCP_WORKSPACE_ROOT';
+    return new ToolError(`Write surface is disabled in the read-only profile (${detail})`, {
+      code: 'KB_WRITE_SURFACE_DISABLED',
+    });
+  }
+
+  function checkConfirm(expectedId, provided) {
+    if (!enforceMcpProfile) return;
+    if (provided === undefined || provided === null || provided === '') {
+      throw new ToolError('Confirmation required: pass confirm matching the target identifier', {
+        code: 'KB_CONFIRM_REQUIRED',
+      });
+    }
+    if (provided !== expectedId) {
+      throw new ToolError('Confirmation value does not match target identifier', {
+        code: 'KB_CONFIRM_MISMATCH',
+      });
+    }
+  }
+
+  function checkWorkspacePath(targetPath, label) {
+    if (!workspaceRoot) return;
+    assertPathInsideWorkspace(targetPath, workspaceRoot, { label });
+  }
+
+  function rejectDryRunWithToken(args) {
+    if (args.dryRun === true && args.dryRunToken !== undefined && args.dryRunToken !== null) {
+      throw new TokenWallError('dryRun preview must not carry a dryRunToken', {
+        code: 'KB_TOKEN_INVALID_REQUEST',
+      });
+    }
+  }
 
   function requireSource(id) {
     const found = findSourceById(listSources(), id);
@@ -544,6 +680,33 @@ export function createCoreToolDispatcher(opts = {}) {
 
   function selectSources(sourceId) {
     if (typeof sourceId === 'string' && sourceId.length > 0) return [requireSource(sourceId)];
+    return listSources().filter((source) => source.enabled !== false);
+  }
+
+  function resolveScopedSources(args) {
+    if (!enforceMcpProfile) return selectSources(args.sourceId);
+    const hasSourceId = typeof args.sourceId === 'string' && args.sourceId.length > 0;
+    if (!hasSourceId && args.allSources !== true) {
+      throw new ToolError('Explicit scope required: provide sourceId or set allSources=true', {
+        code: 'KB_SCOPE_TARGET_REQUIRED',
+      });
+    }
+    if (hasSourceId) {
+      const target = args.sourceId;
+      const all = listSources();
+      const byId = all.find((source) => source.id === target);
+      if (byId) return [byId];
+      const byLabel = all.filter((source) => source.label === target);
+      if (byLabel.length > 1) {
+        throw new ToolError(`Target label '${target}' matches multiple sources; specify an exact sourceId`, {
+          code: 'KB_AMBIGUOUS_TARGET',
+        });
+      }
+      if (byLabel.length === 1) return byLabel;
+      throw new ToolError(`Target source '${target}' was not found`, {
+        code: 'KB_TARGET_NOT_FOUND',
+      });
+    }
     return listSources().filter((source) => source.enabled !== false);
   }
 
@@ -674,7 +837,7 @@ export function createCoreToolDispatcher(opts = {}) {
     const perSource = [];
     const errors = [];
     const revisionPairs = [];
-    const sources = selectSources(args.sourceId);
+    const sources = resolveScopedSources(args);
     for (const source of sources) {
       try {
         const driver = driverFor(source);
@@ -686,15 +849,26 @@ export function createCoreToolDispatcher(opts = {}) {
           sourceVisibleCount += 1;
           entries.push({ ...entry, sourceId: source.id, packId: entry.packId ?? source.packId ?? source.id });
         }
-        revisionPairs.push([head?.packId ?? source.packId ?? source.id, head?.activeSha ?? 'unmounted']);
+        const resolvedPackId = head?.packId ?? source.packId ?? source.id;
+        const resolvedSha = head?.activeSha ?? null;
+        revisionPairs.push([resolvedPackId, resolvedSha ?? 'unmounted']);
+        const rowPackId = res.entries[0]?.packId ?? source.packId ?? null;
         perSource.push({
           sourceId: source.id,
-          packId: res.entries[0]?.packId ?? source.packId ?? null,
+          packId: rowPackId,
           total: publicOnly ? sourceVisibleCount : res.total,
           via: res.via,
+          scope: buildScope(source, { packId: rowPackId, activeSha: resolvedSha }),
         });
       } catch (err) {
-        perSource.push({ sourceId: source.id, packId: source.packId ?? null, total: 0, via: 'error' });
+        const rowPackId = source.packId ?? null;
+        perSource.push({
+          sourceId: source.id,
+          packId: rowPackId,
+          total: 0,
+          via: 'error',
+          scope: buildScope(source, { packId: rowPackId, activeSha: null }),
+        });
         errors.push({
           sourceId: source.id,
           code: typeof err?.code === 'string' ? err.code : 'KB_SOURCE_QUERY_FAILED',
@@ -813,7 +987,7 @@ export function createCoreToolDispatcher(opts = {}) {
     };
   }
 
-  function readPayloadFor(entry, source, chunk) {
+  function readPayloadFor(entry, source, chunk, activeSha = null) {
     const wrapped = wrapUntrustedEntry(
       {
         id: entry.id,
@@ -832,6 +1006,7 @@ export function createCoreToolDispatcher(opts = {}) {
       packId: wrapped.packId,
       sourceId: wrapped.sourceId,
       trust: wrapped.trust,
+      scope: buildScope(source, { packId: wrapped.packId, activeSha }),
       tombstoned: entry.tombstoned === true,
       notice: wrapped.notice,
       meta: wrapped.meta,
@@ -916,6 +1091,7 @@ export function createCoreToolDispatcher(opts = {}) {
     const docLines = scan.lines;
     const hasHeader = scan.hasHeader;
 
+    const activeSha = head?.activeSha ?? null;
     if (args.outline === true) {
       const startLine = cursor && typeof cursor.k === 'number' ? cursor.k : 1;
       let headings = scan.headings.filter((heading) => heading.line >= startLine);
@@ -930,6 +1106,7 @@ export function createCoreToolDispatcher(opts = {}) {
           packId: entry.packId,
           sourceId: source.id,
           trust: entry.trust,
+          scope: buildScope(source, { packId: entry.packId, activeSha }),
           outline: headings.slice(0, kept),
         };
         const size = Buffer.byteLength(JSON.stringify(payload), 'utf8');
@@ -989,7 +1166,7 @@ export function createCoreToolDispatcher(opts = {}) {
     }
     const windowLines = publicOnly ? rawWindowLines.map((line) => redactText(line, visOpts)) : rawWindowLines;
     const windowText = windowLines.join('\n');
-    let fullPayload = readPayloadFor(entry, source, windowText);
+    let fullPayload = readPayloadFor(entry, source, windowText, activeSha);
     if (publicOnly) {
       fullPayload = { ...fullPayload, meta: redactText(fullPayload.meta, visOpts) };
     }
@@ -999,7 +1176,7 @@ export function createCoreToolDispatcher(opts = {}) {
     }
 
     const fits = (chunk) =>
-      Buffer.byteLength(JSON.stringify(readPayloadFor(entry, source, chunk)), 'utf8') <= maxBytes;
+      Buffer.byteLength(JSON.stringify(readPayloadFor(entry, source, chunk, activeSha)), 'utf8') <= maxBytes;
     let chunk = '';
     let consumed = null;
     if (windowLines.length > 0 && fits(windowLines[0])) {
@@ -1048,8 +1225,8 @@ export function createCoreToolDispatcher(opts = {}) {
       });
     }
     const payload = publicOnly
-      ? { ...readPayloadFor(entry, source, chunk), meta: redactText(entry.meta, visOpts) }
-      : readPayloadFor(entry, source, chunk);
+      ? { ...readPayloadFor(entry, source, chunk, activeSha), meta: redactText(entry.meta, visOpts) }
+      : readPayloadFor(entry, source, chunk, activeSha);
     const hasMore =
       (typeof consumed === 'number' && consumed <= baseEndLine) ||
       (isPlainObject(consumed) && consumed.line <= baseEndLine);
@@ -1123,31 +1300,51 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_sync(args) {
-    const synced = [];
-    const errors = [];
-    for (const source of selectSources(args.sourceId)) {
-      try {
-        const res = await driverFor(source).sync();
-        const head = res?.head ?? null;
-        synced.push({
-          sourceId: source.id,
-          ok: res?.ok !== false,
-          packId: head?.packId ?? source.packId ?? null,
-          activeSha: head?.activeSha ?? null,
-          trust: head?.trust ?? source.trust,
-          updatedAt: head?.updatedAt ?? null,
-          transport: source.transport,
-        });
-        factory.invalidate(source.id);
-      } catch (err) {
-        errors.push({
-          sourceId: source.id,
-          code: typeof err?.code === 'string' ? err.code : 'KB_SYNC_FAILED',
-          message: String(err?.message ?? err),
-        });
+    rejectDryRunWithToken(args);
+    const sources = resolveScopedSources(args);
+    const doSync = async () => {
+      const synced = [];
+      const errors = [];
+      for (const source of sources) {
+        try {
+          const res = await driverFor(source).sync();
+          const head = res?.head ?? null;
+          synced.push({
+            sourceId: source.id,
+            ok: res?.ok !== false,
+            packId: head?.packId ?? source.packId ?? null,
+            activeSha: head?.activeSha ?? null,
+            trust: head?.trust ?? source.trust,
+            updatedAt: head?.updatedAt ?? null,
+            transport: source.transport,
+          });
+          factory.invalidate(source.id);
+        } catch (err) {
+          errors.push({
+            sourceId: source.id,
+            code: typeof err?.code === 'string' ? err.code : 'KB_SYNC_FAILED',
+            message: String(err?.message ?? err),
+          });
+        }
       }
+      return { synced, errors };
+    };
+    if (!enforceMcpProfile && args.dryRun !== true && args.dryRunToken === undefined) {
+      return doSync();
     }
-    return { synced, errors };
+    return runGuardedMutation({
+      wall,
+      operation: 'kb_sync',
+      args,
+      boundArgs: { sourceId: args.sourceId ?? null, allSources: args.allSources === true },
+      required: enforceMcpProfile,
+      preview: async () => ({
+        sources: sources.map((source) => source.id),
+        allSources: args.allSources === true,
+        effects: ['synchronizes selected sources'],
+      }),
+      commit: doSync,
+    });
   }
 
   async function kb_sources_list(args) {
@@ -1236,11 +1433,27 @@ export function createCoreToolDispatcher(opts = {}) {
         // Unmounted sources stay visible in the brief list.
       }
     }
+    const singleSource =
+      typeof args.sourceId === 'string' && args.sourceId.length > 0
+        ? requireSource(args.sourceId)
+        : null;
+    let singleActiveSha = null;
+    if (singleSource) {
+      try {
+        const head = await driverFor(singleSource).getHead();
+        singleActiveSha = head?.activeSha ?? null;
+      } catch {
+        singleActiveSha = null;
+      }
+    }
     const payload = {
       budget: args.budget,
       packs: [],
       items: [],
       omitted: { packs: 0, entries: 0, ids: [] },
+      ...(singleSource
+        ? { scope: buildScope(singleSource, { packId: singleSource.packId ?? null, activeSha: singleActiveSha }) }
+        : {}),
     };
     const sizeOf = () => Buffer.byteLength(JSON.stringify(payload), 'utf8');
     for (const packRow of packRows) {
@@ -1286,41 +1499,75 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_source_init(args) {
+    rejectDryRunWithToken(args);
+    checkConfirm(args.id, args.confirm);
     const packId = validatePackId(args.packId ?? args.id);
     if (findSourceById(listSources(), args.id)) {
       throw new ToolError(`Source '${args.id}' already exists in sources.jsonl`, { code: 'KB_SOURCE_EXISTS' });
     }
+    if (!path.isAbsolute(args.dir)) {
+      throw new ToolError('source init requires an absolute --dir path', { code: 'KB_INVALID_PATH' });
+    }
+    checkWorkspacePath(args.dir, 'bare repository directory');
     const target = validateLocalDirectory(args.dir, {
       label: 'bare repository directory',
       allowMissing: true,
     });
-    if (!path.isAbsolute(args.dir)) {
-      throw new ToolError('source init requires an absolute --dir path', { code: 'KB_INVALID_PATH' });
-    }
-    const init = await initLocalBareRepo(target.resolved);
-    let hasHead = false;
-    try {
-      await runHardenedGit(['rev-parse', '--verify', 'HEAD'], { transport: 'git-local', cwd: init.repoDir });
-      hasHead = true;
-    } catch {
-      hasHead = false;
-    }
-    const seeded = hasHead ? false : (await seedSkeletonPack(init.repoDir, { packId, title: args.title ?? args.id })).seeded;
-    const record = {
-      id: args.id,
-      backend: 'git',
-      transport: 'git-local',
-      uri: init.repoDir,
-      trust: 'local',
-      mode: 'rw',
-      enabled: true,
-      pinnedRef: null,
-      authRef: null,
-      tags: [],
-      packId,
+    const doInit = async () => {
+      if (findSourceById(listSources(), args.id)) {
+        throw new ToolError(`Source '${args.id}' already exists in sources.jsonl`, { code: 'KB_SOURCE_EXISTS' });
+      }
+      const init = await initLocalBareRepo(target.resolved);
+      let hasHead = false;
+      try {
+        await runHardenedGit(['rev-parse', '--verify', 'HEAD'], { transport: 'git-local', cwd: init.repoDir });
+        hasHead = true;
+      } catch {
+        hasHead = false;
+      }
+      const seeded = hasHead
+        ? false
+        : (await seedSkeletonPack(init.repoDir, { packId, title: args.title ?? args.id })).seeded;
+      const record = {
+        id: args.id,
+        backend: 'git',
+        transport: 'git-local',
+        uri: init.repoDir,
+        trust: 'local',
+        mode: 'rw',
+        enabled: true,
+        pinnedRef: null,
+        authRef: null,
+        tags: [],
+        packId,
+      };
+      const upserted = upsertSource(record, homeOpts);
+      return { ok: true, source: upserted.source, repoDir: init.repoDir, bare: true, seeded };
     };
-    const upserted = upsertSource(record, homeOpts);
-    return { ok: true, source: upserted.source, repoDir: init.repoDir, bare: true, seeded };
+    if (!enforceMcpProfile && args.dryRun !== true && args.dryRunToken === undefined) {
+      return doInit();
+    }
+    return runGuardedMutation({
+      wall,
+      operation: 'kb_source_init',
+      args,
+      boundArgs: {
+        id: args.id,
+        dir: target.resolved,
+        packId,
+        title: args.title ?? args.id,
+        ...(enforceMcpProfile ? { confirm: args.confirm } : {}),
+      },
+      required: enforceMcpProfile,
+      preview: async () => ({
+        id: args.id,
+        dir: target.resolved,
+        packId,
+        title: args.title ?? args.id,
+        effects: ['initializes a local bare git repository and registers it in sources.jsonl (0600)'],
+      }),
+      commit: doInit,
+    });
   }
 
   function buildSourceRecord(args) {
@@ -1363,6 +1610,11 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_source_add(args) {
+    rejectDryRunWithToken(args);
+    checkConfirm(args.id, args.confirm);
+    if (args.transport === 'static-fs' || args.transport === 'git-local') {
+      checkWorkspacePath(args.uri, `${args.transport} source uri`);
+    }
     const { record: stored, origin } = buildSourceRecord(args);
     const assertAbsent = () => {
       if (findSourceById(listSources(), stored.id)) {
@@ -1375,8 +1627,11 @@ export function createCoreToolDispatcher(opts = {}) {
       wall,
       operation: 'kb_source_add',
       args,
-      boundArgs: { source: stored },
-      required: remote,
+      boundArgs: {
+        source: stored,
+        ...(enforceMcpProfile ? { confirm: args.confirm } : {}),
+      },
+      required: enforceMcpProfile || remote,
       onIssue: (issued) =>
         log({ event: 'dryrun.issued', operation: 'kb_source_add', sha256: issued.canonicalArgsSha256.slice(0, 12) }),
       preview: async () => ({
@@ -1401,15 +1656,24 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_source_remove(args) {
+    rejectDryRunWithToken(args);
     const existing = requireSource(args.id);
+    checkConfirm(existing.id, args.confirm);
     const remote = isRemoteSource(existing);
+    if ((enforceMcpProfile || remote) && args.dryRun !== true) {
+      wall.precheck(args.dryRunToken, 'kb_source_remove', { sourceId: existing.id });
+    }
     return runGuardedMutation({
       wall,
       operation: 'kb_source_remove',
       args,
-      boundArgs: { id: existing.id },
-      required: remote,
+      boundArgs: {
+        id: existing.id,
+        ...(enforceMcpProfile ? { confirm: args.confirm } : {}),
+      },
+      required: enforceMcpProfile || remote,
       preview: async () => ({
+        attachments: { sourceId: existing.id },
         source: existing,
         remote,
         mirrorDir: existing.transport === 'git-remote' ? mirrorPathFor(existing) : null,
@@ -1445,20 +1709,70 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_source_pin(args) {
+    rejectDryRunWithToken(args);
     if (args.pinnedRef !== null && !isSafeGitRef(args.pinnedRef)) {
       throw new ToolError(`pinnedRef '${args.pinnedRef}' is not a safe Git ref`, { code: 'KB_GIT_INVALID_REF' });
     }
-    requireSource(args.id);
-    const pinned = pinSource(args.id, args.pinnedRef, homeOpts);
-    factory.invalidate(args.id);
-    return { ok: true, source: pinned.source };
+    const existing = requireSource(args.id);
+    checkConfirm(existing.id, args.confirm);
+    const doPin = async () => {
+      const pinned = pinSource(args.id, args.pinnedRef, homeOpts);
+      factory.invalidate(args.id);
+      return { ok: true, source: pinned.source };
+    };
+    if (!enforceMcpProfile && args.dryRun !== true && args.dryRunToken === undefined) {
+      return doPin();
+    }
+    return runGuardedMutation({
+      wall,
+      operation: 'kb_source_pin',
+      args,
+      boundArgs: {
+        id: existing.id,
+        pinnedRef: args.pinnedRef,
+        ...(enforceMcpProfile ? { confirm: args.confirm } : {}),
+      },
+      required: enforceMcpProfile,
+      preview: async () => ({
+        attachments: { sourceId: existing.id },
+        sourceId: existing.id,
+        pinnedRef: args.pinnedRef,
+        effects: ['updates pinnedRef in sources.jsonl (0600)'],
+      }),
+      commit: doPin,
+    });
   }
 
   async function kb_source_toggle(args) {
-    requireSource(args.id);
-    const toggled = toggleSource(args.id, args.enabled, homeOpts);
-    factory.invalidate(args.id);
-    return { ok: true, source: toggled.source };
+    rejectDryRunWithToken(args);
+    const existing = requireSource(args.id);
+    checkConfirm(existing.id, args.confirm);
+    const doToggle = async () => {
+      const toggled = toggleSource(args.id, args.enabled, homeOpts);
+      factory.invalidate(args.id);
+      return { ok: true, source: toggled.source };
+    };
+    if (!enforceMcpProfile && args.dryRun !== true && args.dryRunToken === undefined) {
+      return doToggle();
+    }
+    return runGuardedMutation({
+      wall,
+      operation: 'kb_source_toggle',
+      args,
+      boundArgs: {
+        id: existing.id,
+        enabled: args.enabled,
+        ...(enforceMcpProfile ? { confirm: args.confirm } : {}),
+      },
+      required: enforceMcpProfile,
+      preview: async () => ({
+        attachments: { sourceId: existing.id },
+        sourceId: existing.id,
+        enabled: args.enabled,
+        effects: ['updates enabled flag in sources.jsonl (0600)'],
+      }),
+      commit: doToggle,
+    });
   }
 
   function buildEntryFromArgs(args) {
@@ -1479,14 +1793,11 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_source_update(args) {
-    if (args.dryRun === true && args.dryRunToken !== undefined && args.dryRunToken !== null) {
-      throw new TokenWallError('dryRun preview must not carry a dryRunToken', {
-        code: 'KB_TOKEN_INVALID_REQUEST',
-      });
-    }
+    rejectDryRunWithToken(args);
     const existing = requireSource(args.id);
+    checkConfirm(existing.id, args.confirm);
     const remote = isRemoteSource(existing);
-    if (remote && args.dryRun !== true) {
+    if ((enforceMcpProfile || remote) && args.dryRun !== true) {
       wall.precheck(args.dryRunToken, 'kb_source_update', { sourceId: existing.id });
     }
     const patch = {};
@@ -1510,8 +1821,12 @@ export function createCoreToolDispatcher(opts = {}) {
       wall,
       operation: 'kb_source_update',
       args,
-      boundArgs: { id: existing.id, patch },
-      required: remote,
+      boundArgs: {
+        id: existing.id,
+        patch,
+        ...(enforceMcpProfile ? { confirm: args.confirm } : {}),
+      },
+      required: enforceMcpProfile || remote,
       preview: async () => ({
         attachments: { sourceId: existing.id },
         sourceId: existing.id,
@@ -1615,11 +1930,13 @@ export function createCoreToolDispatcher(opts = {}) {
     }
 
     let manifest = null;
+    let activeSha = null;
     try {
       const driver = driverFor(source);
       manifest = await driver.getManifest();
       checks.push({ name: 'manifest', ok: true, packId: manifest.packId, entryCount: manifest.entryCount });
       const head = await driver.getHead();
+      activeSha = head.activeSha ?? null;
       checks.push({ name: 'head', ok: true, activeSha: head.activeSha, trust: head.trust });
       const entries = await driver.getIndex('entries');
       const countOk = Array.isArray(entries) && entries.length === manifest.entryCount;
@@ -1646,16 +1963,13 @@ export function createCoreToolDispatcher(opts = {}) {
       transport: source.transport,
       mode: source.mode,
       trust: source.trust,
+      scope: buildScope(source, { packId: manifest?.packId ?? source.packId ?? null, activeSha }),
       checks,
     };
   }
 
   async function kb_entry_save(args) {
-    if (args.dryRun === true && args.dryRunToken !== undefined && args.dryRunToken !== null) {
-      throw new TokenWallError('dryRun preview must not carry a dryRunToken', {
-        code: 'KB_TOKEN_INVALID_REQUEST',
-      });
-    }
+    rejectDryRunWithToken(args);
     const expectedSha256 = args.ifSha256;
     const ifAbsent = args.ifAbsent === true;
     if (expectedSha256 !== undefined && ifAbsent) {
@@ -1664,6 +1978,17 @@ export function createCoreToolDispatcher(opts = {}) {
       });
     }
     const source = requireSource(args.sourceId);
+    checkConfirm(args.entryId, args.confirm);
+    if (source.transport === 'static-fs' || source.transport === 'git-local') {
+      checkWorkspacePath(source.uri, `${source.transport} source root`);
+      if (args.path !== undefined) {
+        if (path.isAbsolute(args.path)) {
+          checkWorkspacePath(args.path, 'entry path');
+        } else {
+          checkWorkspacePath(path.resolve(source.uri, args.path), 'entry path');
+        }
+      }
+    }
     const remote = isRemoteSource(source);
     const entry = buildEntryFromArgs(args);
     const branch = args.branch ?? null;
@@ -1674,6 +1999,7 @@ export function createCoreToolDispatcher(opts = {}) {
       branch,
       ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
       ...(ifAbsent ? { ifAbsent: true } : {}),
+      ...(enforceMcpProfile ? { confirm: args.confirm } : {}),
     };
     const entryFor = (meta) => ({ meta, bodyMd: entry.bodyMd, ...(entry.path ? { path: entry.path } : {}) });
     const casOpts = {
@@ -1685,7 +2011,7 @@ export function createCoreToolDispatcher(opts = {}) {
       operation: 'kb_entry_save',
       args,
       boundArgs,
-      required: remote,
+      required: enforceMcpProfile || remote,
       preview: async () => {
         const pinnedMeta = { ...entry.meta };
         if (pinnedMeta.updatedAt === undefined) pinnedMeta.updatedAt = new Date().toISOString();
@@ -1697,6 +2023,7 @@ export function createCoreToolDispatcher(opts = {}) {
         return {
           attachments: {
             sourceId: source.id,
+            entryId: args.entryId,
             pinnedUpdatedAt: pinnedMeta.updatedAt,
             ...(typeof dry?.dryRunToken === 'string' ? { driverDryRunToken: dry.dryRunToken } : {}),
           },
@@ -1743,16 +2070,19 @@ export function createCoreToolDispatcher(opts = {}) {
   }
 
   async function kb_entry_remove(args) {
-    if (args.dryRun === true && args.dryRunToken !== undefined && args.dryRunToken !== null) {
-      throw new TokenWallError('dryRun preview must not carry a dryRunToken', {
-        code: 'KB_TOKEN_INVALID_REQUEST',
-      });
-    }
+    rejectDryRunWithToken(args);
     const source = requireSource(args.sourceId);
+    checkConfirm(args.entryId, args.confirm);
+    if (source.transport === 'static-fs' || source.transport === 'git-local') {
+      checkWorkspacePath(source.uri, `${source.transport} source root`);
+    }
     const remote = isRemoteSource(source);
-    if (remote && args.dryRun !== true) {
-      // Fail closed on missing, unknown, replayed, expired, wrong-op, or wrong-source tokens before touching auth/network.
-      wall.precheck(args.dryRunToken, 'kb_entry_remove', { sourceId: source.id });
+    if ((enforceMcpProfile || remote) && args.dryRun !== true) {
+      // Fail closed on missing, unknown, replayed, expired, wrong-op, or wrong-target tokens before touching auth/network.
+      wall.precheck(args.dryRunToken, 'kb_entry_remove', {
+        sourceId: source.id,
+        entryId: args.entryId,
+      });
     }
     const driver = driverFor(source);
     const manifest = await driver.getManifest();
@@ -1791,13 +2121,14 @@ export function createCoreToolDispatcher(opts = {}) {
       targetTrust,
       emitterTrust,
       branch,
+      ...(enforceMcpProfile ? { confirm: args.confirm } : {}),
     };
     return runGuardedMutation({
       wall,
       operation: 'kb_entry_remove',
       args,
       boundArgs,
-      required: remote,
+      required: enforceMcpProfile || remote,
       preview: async () => {
         const dry = await driver.removeEntry(args.entryId, {
           dryRun: true,
@@ -1811,6 +2142,7 @@ export function createCoreToolDispatcher(opts = {}) {
         return {
           attachments: {
             sourceId: source.id,
+            entryId: args.entryId,
             ...(typeof dry?.dryRunToken === 'string' ? { driverDryRunToken: dry.dryRunToken } : {}),
           },
           sourceId: source.id,
@@ -1866,6 +2198,10 @@ export function createCoreToolDispatcher(opts = {}) {
     if (!toolDef) {
       throw new ToolError(`Unknown tool '${String(name)}'`, { code: 'KB_TOOL_UNKNOWN' });
     }
+    const surface = TOOL_SURFACE_MAP.get(name);
+    if (enforceMcpProfile && surface && surface.access !== 'read' && profileInfo.profile !== 'write') {
+      throw buildWriteDisabledError();
+    }
     validateToolArgs(toolDef, args);
     try {
       return await handlers[name](args);
@@ -1874,7 +2210,7 @@ export function createCoreToolDispatcher(opts = {}) {
     }
   }
 
-  return Object.freeze({
+  const dispatcher = {
     kbHome,
     instance,
     wall,
@@ -1885,5 +2221,21 @@ export function createCoreToolDispatcher(opts = {}) {
     },
     listSources,
     factory,
+  };
+  Object.defineProperty(dispatcher, MCP_ENFORCE_PROFILE_SYMBOL, {
+    value(nextOpts = {}) {
+      const nextProfileInfo = nextOpts.toolProfile ?? nextOpts;
+      return createCoreToolDispatcher({
+        ...opts,
+        wall,
+        factory,
+        daemonClient,
+        enforceMcpProfile: nextOpts.enforceMcpProfile !== false,
+        toolProfile: nextProfileInfo,
+      });
+    },
+    enumerable: false,
+    configurable: false,
   });
+  return Object.freeze(dispatcher);
 }

@@ -12,6 +12,8 @@ import { createStaticDriver } from '../drivers/static-driver.mjs';
 export const REMOTE_TRANSPORTS = Object.freeze(['static-http', 'rest-api', 'git-remote']);
 export const LOCAL_TRANSPORTS = Object.freeze(['static-fs', 'git-local']);
 export const DAEMON_FALLBACK_BUDGET_MS = 150;
+export const TOOL_PROFILE_READ_ONLY = 'read-only';
+export const TOOL_PROFILE_WRITE = 'write';
 
 export class RuntimeError extends Error {
   constructor(message, { code = 'KB_RUNTIME_ERROR' } = {}) {
@@ -27,6 +29,110 @@ export function isRemoteSource(source) {
 
 export function isLocalFsSource(source) {
   return source?.transport === 'static-fs' || source?.transport === 'git-local';
+}
+
+export function canonicalizeWorkspaceRoot(rawRoot) {
+  if (typeof rawRoot !== 'string' || rawRoot.trim().length === 0 || rawRoot.includes('\0')) {
+    throw new RuntimeError('KB_MCP_WORKSPACE_ROOT must be a non-empty directory path', {
+      code: 'KB_INVALID_PATH',
+    });
+  }
+  const resolved = path.resolve(rawRoot);
+  let stat;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      throw new RuntimeError('Configured workspace root does not exist', { code: 'KB_PATH_NOT_FOUND' });
+    }
+    throw new RuntimeError('Unable to inspect configured workspace root', { code: 'KB_PATH_IO_ERROR' });
+  }
+  if (stat.isSymbolicLink()) {
+    throw new RuntimeError('Configured workspace root must not be a symbolic link', {
+      code: 'KB_SYMLINK_REJECTED',
+    });
+  }
+  if (!stat.isDirectory()) {
+    throw new RuntimeError('Configured workspace root is not a directory', { code: 'KB_NOT_DIRECTORY' });
+  }
+  return fs.realpathSync.native(resolved);
+}
+
+export function resolveToolProfile(env = process.env) {
+  const sourceEnv = env && typeof env === 'object' ? env : {};
+  const missing = [];
+  const writesEnabled = sourceEnv.KB_MCP_ENABLE_WRITES === '1';
+  if (!writesEnabled) missing.push('KB_MCP_ENABLE_WRITES');
+
+  let workspaceRoot = null;
+  const rawRoot = sourceEnv.KB_MCP_WORKSPACE_ROOT;
+  if (typeof rawRoot !== 'string' || rawRoot.trim().length === 0 || rawRoot.includes('\0')) {
+    missing.push('KB_MCP_WORKSPACE_ROOT');
+  } else {
+    try {
+      workspaceRoot = canonicalizeWorkspaceRoot(rawRoot);
+    } catch {
+      missing.push('KB_MCP_WORKSPACE_ROOT');
+    }
+  }
+
+  if (missing.length > 0) {
+    return Object.freeze({
+      profile: TOOL_PROFILE_READ_ONLY,
+      workspaceRoot: null,
+      missing: Object.freeze(missing),
+    });
+  }
+  return Object.freeze({
+    profile: TOOL_PROFILE_WRITE,
+    workspaceRoot,
+    missing: Object.freeze([]),
+  });
+}
+
+function canonicalizeTargetForContainment(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || rawPath.includes('\0')) {
+    throw new RuntimeError('Target path must be a non-empty path without null bytes', {
+      code: 'KB_INVALID_PATH',
+    });
+  }
+  let current = path.resolve(rawPath);
+  const tail = [];
+  while (true) {
+    try {
+      fs.lstatSync(current);
+      const realBase = fs.realpathSync.native(current);
+      return tail.length === 0 ? realBase : path.join(realBase, ...tail.reverse());
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        const parent = path.dirname(current);
+        if (parent === current) {
+          return path.resolve(rawPath);
+        }
+        tail.push(path.basename(current));
+        current = parent;
+        continue;
+      }
+      throw new RuntimeError(`Unable to inspect target path: ${err.message}`, {
+        code: 'KB_PATH_IO_ERROR',
+      });
+    }
+  }
+}
+
+export function assertPathInsideWorkspace(rawTarget, workspaceRoot, { label = 'path' } = {}) {
+  const realRoot = canonicalizeWorkspaceRoot(workspaceRoot);
+  const canonicalTarget = canonicalizeTargetForContainment(rawTarget);
+  const rel = path.relative(realRoot, canonicalTarget);
+  const inside =
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  if (!inside) {
+    throw new RuntimeError(`${label} resolves outside the configured workspace root`, {
+      code: 'KB_PATH_OUTSIDE_WORKSPACE',
+    });
+  }
+  return { workspaceRoot: realRoot, canonicalTarget };
 }
 
 /**
