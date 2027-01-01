@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/overview","title":"KnowledgeBase Overview","category":"architecture","tags":["overview","core","design"],"phrases":["local knowledge base","markdown packs"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/quickstart"},{"rel":"see_also","target":"kb://entry/kb-docs/pack-format"}]} -->
+<!-- kb: {"id":"kb-docs/overview","title":"KnowledgeBase Overview","category":"architecture","tags":["overview","core","design"],"phrases":["local knowledge base","markdown packs"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/quickstart"},{"rel":"see_also","target":"kb://entry/kb-docs/pack-format"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"package.json","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # KnowledgeBase Overview
 
 KnowledgeBase (`kb`) stores, indexes, and searches Markdown knowledge packs. It runs on Node.js (`>= 20`) and uses only the Node.js standard library, with no runtime npm dependencies.

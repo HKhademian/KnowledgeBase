@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/cli-reference","title":"CLI Reference","category":"reference","tags":["cli","commands","reference"],"phrases":["kb commands","cli flags"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/quickstart"},{"rel":"see_also","target":"kb://entry/kb-docs/security-model"}]} -->
+<!-- kb: {"id":"kb-docs/cli-reference","title":"CLI Reference","category":"reference","tags":["cli","commands","reference"],"phrases":["kb commands","cli flags"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/quickstart"},{"rel":"see_also","target":"kb://entry/kb-docs/security-model"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"src/cli/main.mjs","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # CLI Reference
 
 Usage:

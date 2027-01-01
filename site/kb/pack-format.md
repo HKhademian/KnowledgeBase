@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/pack-format","title":"Pack Format","category":"specification","tags":["pack","jsonl","markdown","index"],"phrases":["markdown only prose","line 1 header","derived index"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/kb-uri"},{"rel":"see_also","target":"kb://entry/kb-docs/overview"}]} -->
+<!-- kb: {"id":"kb-docs/pack-format","title":"Pack Format","category":"specification","tags":["pack","jsonl","markdown","index"],"phrases":["markdown only prose","line 1 header","derived index"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/kb-uri"},{"rel":"see_also","target":"kb://entry/kb-docs/overview"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"src/pack/indexer.mjs","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # Pack Format
 
 A KnowledgeBase pack is a directory containing a `pack.json` manifest, UTF-8 Markdown files with LF line endings, optional sidecar files, and a generated `index/` directory.

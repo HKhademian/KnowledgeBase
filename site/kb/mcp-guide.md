@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/mcp-guide","title":"MCP Server Guide","category":"guides","tags":["mcp","stdio","tools"],"phrases":["mcp server","read only profile","meta envelope"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/security-model"},{"rel":"see_also","target":"kb://entry/kb-docs/rom-contract"}]} -->
+<!-- kb: {"id":"kb-docs/mcp-guide","title":"MCP Server Guide","category":"guides","tags":["mcp","stdio","tools"],"phrases":["mcp server","read only profile","meta envelope"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/security-model"},{"rel":"see_also","target":"kb://entry/kb-docs/rom-contract"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"src/mcp/stdio-server.mjs","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # MCP Server Guide
 
 `kb mcp` runs a local stdio Model Context Protocol server. JSON-RPC messages go to stdout, and diagnostics go to stderr.

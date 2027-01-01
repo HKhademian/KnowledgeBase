@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/skill","title":"Agent Setup Skill","category":"guides","tags":["agent","skill","setup","mcp"],"phrases":["agent setup","setup guide"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/quickstart"},{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-docs/security-model"}]} -->
+<!-- kb: {"id":"kb-docs/skill","title":"Agent Setup Skill","category":"guides","tags":["agent","skill","setup","mcp"],"phrases":["agent setup","setup guide"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/quickstart"},{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-docs/security-model"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"site/SKILL.md","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # Agent Setup Skill
 
 This document matches the setup guide served at https://hkhademian.github.io/knowledgebase/SKILL.md.

@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/quickstart","title":"Quickstart","category":"guides","tags":["quickstart","install","cli"],"phrases":["install kb","mount static pack"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/cli-reference"},{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"}]} -->
+<!-- kb: {"id":"kb-docs/quickstart","title":"Quickstart","category":"guides","tags":["quickstart","install","cli"],"phrases":["install kb","mount static pack"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/cli-reference"},{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"bin/kb.mjs","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # Quickstart
 
 KnowledgeBase requires Node.js `>= 20` and has no runtime npm dependencies.

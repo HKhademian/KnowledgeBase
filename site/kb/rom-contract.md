@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/rom-contract","title":"ROM Cartridge Contract","category":"architecture","tags":["rom","extensibility","plugins"],"phrases":["rom json","extension package"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-docs/overview"}]} -->
+<!-- kb: {"id":"kb-docs/rom-contract","title":"ROM Cartridge Contract","category":"architecture","tags":["rom","extensibility","plugins"],"phrases":["rom json","extension package"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-docs/overview"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"src/rom/manifest.mjs","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # ROM Cartridge Contract
 
 Domain-specific workflows, parsers, and integrations ship as separate **ROM packages** instead of being built into the core `kb` tool.

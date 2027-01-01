@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/security-model","title":"Security Model","category":"security","tags":["security","ipc","ssrf","signing"],"phrases":["local ipc","dry run confirmation","ed25519 signing"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-docs/cli-reference"}]} -->
+<!-- kb: {"id":"kb-docs/security-model","title":"Security Model","category":"security","tags":["security","ipc","ssrf","signing"],"phrases":["local ipc","dry run confirmation","ed25519 signing"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-docs/cli-reference"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"src/security/ssrf-guard.mjs","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # Security Model
 
 KnowledgeBase refuses unapproved access and unsafe inputs by default when serving local agents and remote knowledge packs.

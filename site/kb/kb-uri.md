@@ -1,4 +1,4 @@
-<!-- kb: {"id":"kb-docs/kb-uri","title":"kb:// URI Grammar","category":"specification","tags":["uri","links","graph"],"phrases":["kb uri grammar","links jsonl","public only"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/pack-format"},{"rel":"see_also","target":"kb://entry/kb-docs/security-model"}]} -->
+<!-- kb: {"id":"kb-docs/kb-uri","title":"kb:// URI Grammar","category":"specification","tags":["uri","links","graph"],"phrases":["kb uri grammar","links jsonl","public only"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-docs/pack-format"},{"rel":"see_also","target":"kb://entry/kb-docs/security-model"}],"evidenceTier":"verified-code","provenance":{"sourceRef":"src/pack/uri.mjs","observedAt":"2027-01-01T00:00:00Z","versionScope":"0.1.0","sourceTrust":"first-party"}} -->
 # kb:// URI Grammar
 
 Links between entries, packs, sources, instances, and catalogs use the `kb://` URI scheme.
