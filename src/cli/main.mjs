@@ -2156,14 +2156,24 @@ function resolvePackDirOption(ctx, args) {
 }
 
 async function cmdPackLint(ctx, argv) {
-  const args = parseSubArgs(ctx, { string: ['dir', 'source'], boolean: ['strict', 'public-only'] }, argv);
-  const packDir = resolvePackDirOption(ctx, args);
+  const args = parseSubArgs(
+    ctx,
+    { string: ['dir', 'source', 'instance'], boolean: ['strict', 'public-only'] },
+    argv
+  );
+  const effectiveInstance =
+    args.instance !== undefined ? validateInstanceName(args.instance) : ctx.instance;
+  const effectiveCtx =
+    args.instance !== undefined
+      ? { ...ctx, instance: effectiveInstance, homeOpts: { ...ctx.homeOpts, instance: effectiveInstance } }
+      : ctx;
+  const packDir = resolvePackDirOption(effectiveCtx, args);
   const mod = await import('../../scripts/check-prose-in-json.mjs');
   const proseResult = mod.lintPack(packDir);
   const linkResult = verifyLinks(packDir, {
     strict: args.strict === true,
     publicOnly: args['public-only'] === true,
-    currentInstance: ctx.instance,
+    currentInstance: effectiveInstance,
   });
   const ok = proseResult.ok && linkResult.ok;
   const result = {

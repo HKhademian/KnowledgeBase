@@ -467,9 +467,45 @@ function replacePrivateTokensInString(text, vis) {
   return out;
 }
 
+function scrubStringsInRow(row, tokens, vis) {
+  if (!row || typeof row !== 'object') return;
+  const sorted = [...tokens].filter((t) => typeof t === 'string' && t.length > 0).sort((a, b) => b.length - a.length);
+  for (const field of ['message', 'error', 'detail', 'reason', 'title', 'targetTitle', 'fromTitle']) {
+    if (typeof row[field] !== 'string' || row[field].length === 0) continue;
+    let val = row[field];
+    for (const token of sorted) {
+      if (val.includes(token)) {
+        val = val.split(token).join(REDACTED_MARKER);
+      }
+      const re = new RegExp(escapeRegExp(token), 'gi');
+      val = val.replace(re, REDACTED_MARKER);
+    }
+    row[field] = replacePrivateTokensInString(val, vis);
+  }
+}
+
+function addCandidateSecrets(set, value, vis) {
+  if (typeof value !== 'string' || value.length === 0 || value === REDACTED_MARKER) return;
+  set.add(value);
+  const candidateId = vis.normalizeCandidateId(value);
+  if (candidateId) {
+    set.add(candidateId);
+    try {
+      set.add(formatKbUri({ entityType: 'entry', entityId: candidateId }));
+    } catch {
+      // Non-canonical or legacy id; raw string and candidateId are already included.
+    }
+    const title = vis.titleMap.get(candidateId);
+    if (typeof title === 'string' && title.length > 0) {
+      set.add(title);
+    }
+  }
+}
+
 /**
  * Strips non-public target ids, backlink `from` ids, replacedBy URIs, and titles
- * when `publicOnly` is true.
+ * when `publicOnly` is true. Also scrubs normalized entity ids of any redacted
+ * field from error/message fields even when excluded via allowlist (publicIds / isPublicId).
  */
 export function redactTargets(rows, opts = {}) {
   const list = Array.isArray(rows) ? rows : [];
@@ -479,10 +515,14 @@ export function redactTargets(rows, opts = {}) {
   return list.map((row) => {
     if (!row || typeof row !== 'object') return row;
     const next = { ...row };
+    const rowSecrets = new Set();
     let redacted = next.redacted === true;
 
     const toValue = next.to ?? next.target ?? next.raw;
     if (typeof toValue === 'string' && vis.isPrivateId(toValue)) {
+      addCandidateSecrets(rowSecrets, next.to, vis);
+      addCandidateSecrets(rowSecrets, next.target, vis);
+      addCandidateSecrets(rowSecrets, next.raw, vis);
       if ('to' in next) next.to = REDACTED_MARKER;
       if ('target' in next) next.target = REDACTED_MARKER;
       if ('raw' in next) next.raw = REDACTED_MARKER;
@@ -517,20 +557,27 @@ export function redactTargets(rows, opts = {}) {
     }
 
     if (typeof next.id === 'string' && vis.isPrivateId(next.id)) {
+      addCandidateSecrets(rowSecrets, next.id, vis);
       next.id = REDACTED_MARKER;
       delete next.title;
       redacted = true;
     }
 
     if (typeof next.from === 'string' && vis.isPrivateId(next.from)) {
+      addCandidateSecrets(rowSecrets, next.from, vis);
       next.from = REDACTED_MARKER;
       delete next.fromTitle;
       redacted = true;
     }
 
     if (typeof next.replacedBy === 'string' && vis.isPrivateId(next.replacedBy)) {
+      addCandidateSecrets(rowSecrets, next.replacedBy, vis);
       next.replacedBy = REDACTED_MARKER;
       redacted = true;
+    }
+
+    if (rowSecrets.size > 0) {
+      scrubStringsInRow(next, rowSecrets, vis);
     }
 
     if (redacted) {
@@ -572,6 +619,7 @@ export function redactText(input, opts = {}) {
   }
 
   const out = {};
+  const rowSecrets = new Set();
   for (const key of Object.keys(input)) {
     const val = input[key];
     if (key === 'nextCursor' && typeof val === 'string') {
@@ -583,7 +631,12 @@ export function redactText(input, opts = {}) {
       continue;
     }
     if ((key === 'from' || key === 'to' || key === 'target' || key === 'raw' || key === 'replacedBy' || key === 'id' || key === 'entryId') && typeof val === 'string') {
-      out[key] = vis.isPrivateId(val) ? REDACTED_MARKER : replacePrivateTokensInString(val, vis);
+      if (vis.isPrivateId(val)) {
+        addCandidateSecrets(rowSecrets, val, vis);
+        out[key] = REDACTED_MARKER;
+      } else {
+        out[key] = replacePrivateTokensInString(val, vis);
+      }
       continue;
     }
     if ((key === 'message' || key === 'error' || key === 'detail' || key === 'reason') && typeof val === 'string') {
@@ -595,6 +648,9 @@ export function redactText(input, opts = {}) {
       continue;
     }
     out[key] = redactText(val, opts);
+  }
+  if (rowSecrets.size > 0) {
+    scrubStringsInRow(out, rowSecrets, vis);
   }
   return out;
 }
@@ -1067,6 +1123,40 @@ export function verifyLinks(packDirsOrContext, opts = {}) {
   }
 
   const unresolvable = collected.diagnostics.filter((d) => d.code === KB_URI_UNRESOLVABLE_ID);
+
+  if (publicOnly) {
+    const preVis = buildVisibilityContext({
+      publicOnly: true,
+      privateIds,
+      publicIds: opts.publicIds,
+      isPublicId: opts.isPublicId,
+      titleMap,
+    });
+    const trackIfPrivate = (candidate) => {
+      if (typeof candidate !== 'string' || candidate.length === 0) return;
+      if (preVis.isPrivateId(candidate)) {
+        const normalized = preVis.normalizeCandidateId(candidate);
+        if (normalized) privateIds.add(normalized);
+        privateIds.add(candidate);
+      }
+    };
+    for (const pack of packMap.values()) {
+      for (const entryId of pack.entries.keys()) {
+        trackIfPrivate(entryId);
+      }
+      for (const tsId of pack.tombstones.keys()) {
+        trackIfPrivate(tsId);
+      }
+    }
+    for (const item of results) {
+      trackIfPrivate(item.from);
+      trackIfPrivate(item.to);
+      trackIfPrivate(item.replacedBy);
+    }
+    for (const diag of unresolvable) {
+      trackIfPrivate(diag.entryId);
+    }
+  }
 
   const visOpts = {
     publicOnly,

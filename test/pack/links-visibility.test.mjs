@@ -16,6 +16,7 @@ import {
   verifyLinks,
 } from '../../src/pack/links.mjs';
 import { createCoreToolDispatcher } from '../../src/mcp/tools.mjs';
+import { runCli } from '../../src/cli/main.mjs';
 import { runLinkCheck } from '../../scripts/check-links.mjs';
 
 function makeTempDir(prefix) {
@@ -255,6 +256,167 @@ describe('PA-058: --public-only redaction, cross-instance safety, and check-link
       assert.equal(nonStrictRes.ok, true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('redacts private entry ids from dangling error messages under publicIds and isPublicId allowlist modes', () => {
+    const context = {
+      packs: [
+        {
+          packId: 'demo',
+          entries: [
+            { id: 'demo/public', title: 'Public Guide', headings: ['intro'] },
+            {
+              id: 'demo/secret',
+              title: 'Secret Architecture Notes',
+              headings: ['overview'],
+              sha256: 'a'.repeat(64),
+              version: '1.0.0',
+            },
+          ],
+          entryDocs: [
+            {
+              packId: 'demo',
+              entryId: 'demo/public',
+              path: 'public.md',
+              header: {
+                id: 'demo/public',
+                title: 'Public Guide',
+                category: 'guide',
+                tags: ['pub'],
+                phrases: ['public'],
+                updatedAt: '2026-12-31T10:00:00Z',
+                edges: [
+                  { rel: 'see_also', target: 'kb://entry/demo/secret#missing-heading' },
+                  { rel: 'cites', target: 'kb://entry/demo/missing-secret' },
+                  { rel: 'depends_on', target: 'kb://entry/demo/secret@ver:9.9.9' },
+                  { rel: 'relates_to', target: 'kb://entry/demo/secret@sha:bbbbbbbbbbbb' },
+                ],
+              },
+              text: '# Public Guide\n\n## Intro\n',
+            },
+          ],
+        },
+      ],
+    };
+
+    for (const [mode, visOpts] of [
+      ['publicIds', { publicIds: ['demo/public'] }],
+      ['isPublicId', { isPublicId: (id) => id === 'demo/public' }],
+    ]) {
+      const report = verifyLinks(context, {
+        publicOnly: true,
+        includeTitles: true,
+        strict: true,
+        ...visOpts,
+      });
+      assert.equal(report.ok, false, `${mode} should still fail strict on dangling refs`);
+      assert.equal(report.counts.dangling, 4, `${mode} should report all 4 dangling refs`);
+
+      const codes = new Set(report.results.map((r) => r.code));
+      assert.equal(codes.has('KB_LINK_MISSING_HEADING'), true, `${mode} missing heading code`);
+      assert.equal(codes.has('KB_LINK_MISSING_ENTRY'), true, `${mode} missing entry code`);
+      assert.equal(codes.has('KB_LINK_REV_MISMATCH'), true, `${mode} rev mismatch code`);
+
+      const serialized = JSON.stringify(report);
+      assert.equal(serialized.includes('demo/secret'), false, `${mode} leaked demo/secret`);
+      assert.equal(serialized.includes('demo/missing-secret'), false, `${mode} leaked demo/missing-secret`);
+      assert.equal(
+        serialized.includes('Secret Architecture Notes'),
+        false,
+        `${mode} leaked private title`
+      );
+      for (const row of report.results) {
+        assert.equal(row.to, REDACTED_MARKER);
+        assert.equal(row.title, undefined);
+      }
+    }
+
+    // Standalone redactTargets / redactText with allowlist mode must also scrub message echoes.
+    const rawDangling = [
+      {
+        from: 'kb://entry/demo/public',
+        rel: 'see_also',
+        to: 'kb://entry/demo/secret#missing-heading',
+        line: 1,
+        state: 'dangling',
+        code: 'KB_LINK_MISSING_HEADING',
+        message: "Heading '#missing-heading' not found in 'demo/secret'",
+      },
+    ];
+    for (const visOpts of [
+      { publicOnly: true, publicIds: ['demo/public'] },
+      { publicOnly: true, isPublicId: (id) => id === 'demo/public' },
+    ]) {
+      const viaTargets = redactTargets(rawDangling, visOpts);
+      assert.equal(JSON.stringify(viaTargets).includes('demo/secret'), false);
+      const viaText = redactText(rawDangling, visOpts);
+      assert.equal(JSON.stringify(viaText).includes('demo/secret'), false);
+    }
+  });
+
+  it('supports --instance after pack lint subcommand', async () => {
+    const home = makeTempDir('kb-lint-inst-home-');
+    const packDir = makeTempDir('kb-lint-inst-pack-');
+    try {
+      fs.writeFileSync(
+        path.join(packDir, 'pack.jsonl'),
+        `${JSON.stringify({
+          schemaVersion: 1,
+          packId: 'inst-pack',
+          title: 'Instance Pack',
+          version: '1.0.0',
+          trust: 'local',
+          entryCount: 1,
+          updatedAt: '2026-12-31T10:00:00Z',
+        })}\n`,
+        'utf8'
+      );
+      const header = {
+        id: 'inst-pack/doc',
+        title: 'Doc',
+        category: 'guide',
+        tags: ['inst'],
+        phrases: ['instance'],
+        updatedAt: '2026-12-31T10:00:00Z',
+        refs: ['kb://instance/kb_work-1'],
+      };
+      fs.writeFileSync(path.join(packDir, 'doc.md'), `<!-- kb: ${JSON.stringify(header)} -->\n# Doc\n`, 'utf8');
+      buildPackIndexes(packDir, { write: true });
+
+      const capture = () => {
+        let out = '';
+        let err = '';
+        return {
+          stdout: { write(chunk) { out += String(chunk); } },
+          stderr: { write(chunk) { err += String(chunk); } },
+          get out() { return out; },
+          get err() { return err; },
+        };
+      };
+
+      const capMatch = capture();
+      const codeMatch = await runCli(
+        ['--home', home, '--json', 'pack', 'lint', '--dir', packDir, '--instance', 'kb_work-1'],
+        { stdout: capMatch.stdout, stderr: capMatch.stderr, home }
+      );
+      assert.equal(codeMatch, 0, capMatch.err);
+      const matchJson = JSON.parse(capMatch.out);
+      assert.equal(matchJson.links.counts.resolved, 1);
+      assert.equal(matchJson.links.counts.unmounted, 0);
+
+      const capOther = capture();
+      const codeOther = await runCli(
+        ['--home', home, '--json', 'pack', 'lint', '--dir', packDir, '--instance', 'other-inst'],
+        { stdout: capOther.stdout, stderr: capOther.stderr, home }
+      );
+      assert.equal(codeOther, 0, capOther.err);
+      const otherJson = JSON.parse(capOther.out);
+      assert.equal(otherJson.links.counts.resolved, 0);
+      assert.equal(otherJson.links.counts.unmounted, 1);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(packDir, { recursive: true, force: true });
     }
   });
 });
