@@ -796,6 +796,25 @@ export const TOOL_SURFACE_SCHEMA = Object.freeze({
   }),
 });
 
+export const HASH_ROW_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/hashRow',
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'sha256', 'byteLength', 'headerBytes'],
+  properties: Object.freeze({
+    id: Object.freeze({ type: 'string', minLength: 3, maxLength: 256, pattern: ENTRY_ID_PATTERN }),
+    sha256: Object.freeze({ type: 'string', pattern: SHA256_PATTERN }),
+    byteLength: Object.freeze({ type: 'integer', minimum: 0 }),
+    headerBytes: Object.freeze({ type: 'integer', minimum: 0 }),
+    summaryRange: Object.freeze({
+      type: 'array',
+      minItems: 2,
+      maxItems: 2,
+      items: Object.freeze({ type: 'integer', minimum: 0 }),
+    }),
+  }),
+});
+
 export const SCHEMAS = Object.freeze({
   pack: PACK_SCHEMA,
   header: HEADER_SCHEMA,
@@ -1081,6 +1100,32 @@ function validateNode(schema, value, pointer, errors, ctx = { persisted: false }
     }
 
     if (
+      schema.$id === 'kb://schemas/hashRow' &&
+      typeof value.byteLength === 'number' &&
+      Number.isInteger(value.byteLength)
+    ) {
+      if (typeof value.headerBytes === 'number' && value.headerBytes > value.byteLength) {
+        errors.push({
+          path: `${pointer}.headerBytes`,
+          message: `must be <= byteLength (${value.byteLength})`,
+        });
+      }
+      if (Array.isArray(value.summaryRange) && value.summaryRange.length === 2) {
+        const [start, end] = value.summaryRange;
+        if (
+          typeof start === 'number' &&
+          typeof end === 'number' &&
+          !(start >= 0 && start < end && end <= value.byteLength)
+        ) {
+          errors.push({
+            path: `${pointer}.summaryRange`,
+            message: `must satisfy 0 <= start < end <= byteLength (${value.byteLength})`,
+          });
+        }
+      }
+    }
+
+    if (
       schema.$id === 'kb://schemas/tombstone' &&
       value.reasonCode === 'superseded' &&
       (typeof value.replacedBy !== 'string' || value.replacedBy.length === 0)
@@ -1167,6 +1212,9 @@ function resolveSchema(schemaNameOrObj) {
     }
     if (schemaNameOrObj === 'entryEdge') {
       return { name: 'entryEdge', schema: ENTRY_EDGE_SCHEMA };
+    }
+    if (schemaNameOrObj === 'hashRow') {
+      return { name: 'hashRow', schema: HASH_ROW_SCHEMA };
     }
     return { name: schemaNameOrObj, schema: null };
   }

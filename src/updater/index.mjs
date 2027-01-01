@@ -6,3 +6,10 @@ export {
   buildReleaseBundle,
   collectDirectoryEntries,
 } from './release-bundle.mjs';
+export {
+  KBPACK_EXTENSION,
+  KBPACK_MAGIC,
+  KBPACK_SCHEMA_VERSION,
+  buildKbPackBundle,
+  verifyKbPackBundle,
+} from './kbpack-bundle.mjs';

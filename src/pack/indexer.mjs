@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
-import { parseLine1Header } from '../core/header.mjs';
+import { readEntryDocument } from '../core/header.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { REPO_EDGE_SCHEMA, TOMBSTONE_SCHEMA } from '../core/schemas.mjs';
+import { computeSummaryRange } from './byte-range.mjs';
 import { canonicalizeRepoUri } from './discovery.mjs';
 import { collectLinksFromEntries, serializeLinks } from './links.mjs';
 import { canTombstone, normalizeTrust, validateEntryId, validatePackId } from './trust.mjs';
@@ -265,7 +267,7 @@ export function collectMarkdownFiles(packDir, opts = {}) {
       if (stat.isDirectory()) {
         walk(absPath, relPosix);
       } else if (stat.isFile()) {
-        if (/\.md$/i.test(name)) {
+        if (/\.md$/i.test(name) && !/\.summary\.md$/i.test(name)) {
           markdownFiles.push(relPosix);
         }
       }
@@ -432,6 +434,150 @@ function readAndSortAuthoredTombstones(canonicalRoot, packId, packTrust, fsImpl)
   return decorated.map((item) => item.row);
 }
 
+function resolveSidecarBase(relPosix, kind) {
+  if (kind === 'meta') {
+    if (/\.md\.meta$/i.test(relPosix)) {
+      return relPosix.slice(0, -'.meta'.length);
+    }
+    if (/\.meta$/i.test(relPosix)) {
+      return `${relPosix.slice(0, -'.meta'.length)}.md`;
+    }
+  } else if (kind === 'summary') {
+    if (/\.md\.summary\.md$/i.test(relPosix)) {
+      return relPosix.slice(0, -'.summary.md'.length);
+    }
+    if (/\.summary\.md$/i.test(relPosix)) {
+      return `${relPosix.slice(0, -'.summary.md'.length)}.md`;
+    }
+  }
+  return null;
+}
+
+function collectSidecarMaps(canonicalRoot, markdownPaths, fsImpl) {
+  const mdSet = new Set(markdownPaths);
+  const metaByEntry = new Map();
+  const summaryByEntry = new Map();
+
+  function walk(currentDir, relPrefix) {
+    const rawNames = fsImpl.readdirSync(currentDir);
+    const names = rawNames.map((entry) => (typeof entry === 'string' ? entry : entry.name));
+    names.sort(compareCodeUnits);
+
+    for (const name of names) {
+      if (!name || name === '.' || name === '..') continue;
+      if (name === '.git' || name === 'node_modules') continue;
+
+      const absPath = path.join(currentDir, name);
+      const relPosix = relPrefix ? `${relPrefix}/${name}` : name;
+      const stat = fsImpl.lstatSync(absPath);
+
+      if (stat.isSymbolicLink()) {
+        throw new PackIndexError(`Symbolic link '${relPosix}' inside pack is strictly prohibited`, {
+          code: 'KB_SYMLINK_REJECTED',
+        });
+      }
+      if (stat.isDirectory() && relPrefix === '' && name === 'index') {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(absPath, relPosix);
+        continue;
+      }
+      if (!stat.isFile()) continue;
+
+      if (/\.meta$/i.test(name)) {
+        assertSafeRegularFile(absPath, relPosix, canonicalRoot, fsImpl);
+        const basePath = resolveSidecarBase(relPosix, 'meta');
+        if (!basePath || !mdSet.has(basePath)) {
+          throw new PackIndexError(
+            `Orphan sidecar '${relPosix}' has no matching Markdown entry '${basePath ?? ''}'`,
+            { code: 'KB_ORPHAN_SIDECAR' }
+          );
+        }
+        if (metaByEntry.has(basePath)) {
+          throw new PackIndexError(
+            `Duplicate .meta sidecar for '${basePath}': '${metaByEntry.get(basePath)}' and '${relPosix}'`,
+            { code: 'KB_SIDECAR_CONFLICT' }
+          );
+        }
+        metaByEntry.set(basePath, relPosix);
+      } else if (/\.summary\.md$/i.test(name)) {
+        assertSafeRegularFile(absPath, relPosix, canonicalRoot, fsImpl);
+        const basePath = resolveSidecarBase(relPosix, 'summary');
+        if (!basePath || !mdSet.has(basePath)) {
+          throw new PackIndexError(
+            `Orphan sidecar '${relPosix}' has no matching Markdown entry '${basePath ?? ''}'`,
+            { code: 'KB_ORPHAN_SIDECAR' }
+          );
+        }
+        if (summaryByEntry.has(basePath)) {
+          throw new PackIndexError(
+            `Duplicate .summary.md sidecar for '${basePath}': '${summaryByEntry.get(basePath)}' and '${relPosix}'`,
+            { code: 'KB_SIDECAR_CONFLICT' }
+          );
+        }
+        summaryByEntry.set(basePath, relPosix);
+      }
+    }
+  }
+
+  walk(canonicalRoot, '');
+  return { metaByEntry, summaryByEntry };
+}
+
+function atomicWriteBinary(destPath, buf, canonicalRoot, fsImpl) {
+  const parentDir = path.dirname(destPath);
+  try {
+    const existingStat = fsImpl.lstatSync(destPath);
+    if (existingStat.isSymbolicLink()) {
+      throw new PackIndexError(`Refusing to overwrite symbolic link at '${destPath}'`, {
+        code: 'KB_SYMLINK_REJECTED',
+      });
+    }
+  } catch (err) {
+    if (err instanceof PackIndexError) {
+      throw err;
+    }
+    if (err && err.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  const realParent = fsImpl.realpathSync(parentDir);
+  if (!isContainedInRoot(canonicalRoot, realParent)) {
+    throw new PackIndexError(`Index target directory escapes pack root: ${parentDir}`, {
+      code: 'KB_PATH_CONTAINMENT_VIOLATION',
+    });
+  }
+
+  const baseName = path.basename(destPath);
+  const nonce = crypto.randomBytes(6).toString('hex');
+  const tmpPath = path.join(parentDir, `.tmp-${baseName}-${process.pid}-${nonce}`);
+
+  try {
+    fsImpl.writeFileSync(tmpPath, buf, { flag: 'wx' });
+    fsImpl.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try {
+      fsImpl.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failure when temp file was never created
+    }
+    throw err;
+  }
+}
+
+export function writeCompressedIndex(indexDir, serialized, canonicalRoot, fsImpl = fs) {
+  const compressedFiles = {};
+  for (const [kind, content] of Object.entries(serialized)) {
+    const gzPath = path.join(indexDir, `${kind}.jsonl.gz`);
+    const gzBuf = zlib.gzipSync(Buffer.from(content, 'utf8'), { level: 9 });
+    atomicWriteBinary(gzPath, gzBuf, canonicalRoot, fsImpl);
+    compressedFiles[kind] = gzPath;
+  }
+  return compressedFiles;
+}
+
 export function buildPackIndexes(packDir, opts = {}) {
   const fsImpl = opts.fs ?? fs;
   const canonicalRoot = resolveContainedPackRoot(packDir, fsImpl);
@@ -461,9 +607,11 @@ export function buildPackIndexes(packDir, opts = {}) {
   const packTrust = normalizeTrust(packManifest.trust);
 
   const markdownPaths = collectMarkdownFiles(canonicalRoot, { ...opts, fs: fsImpl });
+  const { metaByEntry, summaryByEntry } = collectSidecarMaps(canonicalRoot, markdownPaths, fsImpl);
 
   const seenEntryIds = new Map();
   const entries = [];
+  const hashes = [];
   const provenanceRows = [];
   const entryDocs = [];
   const categoryBuckets = new Map();
@@ -475,11 +623,31 @@ export function buildPackIndexes(packDir, opts = {}) {
     assertSafeRegularFile(absFilePath, relPath, canonicalRoot, fsImpl);
 
     const fileBuf = fsImpl.readFileSync(absFilePath);
-    const { header } = parseLine1Header(fileBuf, { packId });
+    const metaRelPath = metaByEntry.get(relPath);
+    const summaryRelPath = summaryByEntry.get(relPath);
+    const metaInput = metaRelPath
+      ? fsImpl.readFileSync(path.join(canonicalRoot, ...metaRelPath.split('/')))
+      : undefined;
+    const summaryInput = summaryRelPath
+      ? fsImpl.readFileSync(path.join(canonicalRoot, ...summaryRelPath.split('/')))
+      : undefined;
+
+    const doc = readEntryDocument(fileBuf, {
+      packId,
+      metaInput,
+      summaryInput,
+      relPath,
+    });
+    const { header } = doc;
     validateEntryId(packId, header.id);
 
-    const lfIdx = fileBuf.indexOf(0x0a);
-    const bodyBytes = lfIdx === -1 ? Buffer.alloc(0) : fileBuf.subarray(lfIdx + 1);
+    const bodyBytes =
+      doc.metaMode === 'sidecar'
+        ? fileBuf
+        : (() => {
+            const lfIdx = fileBuf.indexOf(0x0a);
+            return lfIdx === -1 ? Buffer.alloc(0) : fileBuf.subarray(lfIdx + 1);
+          })();
     if (
       header.provenance &&
       typeof header.provenance.versionScope === 'string' &&
@@ -538,7 +706,10 @@ export function buildPackIndexes(packDir, opts = {}) {
     const sortedTags = [...new Set(header.tags)].sort(compareCodeUnits);
     const sortedPhrases = [...new Set(header.phrases)].sort(compareCodeUnits);
 
-    const entrySha256 = computeEntrySha256(fileBuf);
+    const entrySha256 =
+      doc.metaMode === 'sidecar'
+        ? computeEntrySha256(doc.canonicalDoc)
+        : computeEntrySha256(fileBuf);
     const indexEntry = {
       id: header.id,
       path: relPath,
@@ -556,6 +727,16 @@ export function buildPackIndexes(packDir, opts = {}) {
     }
 
     entries.push(indexEntry);
+
+    const summaryRange = computeSummaryRange(fileBuf);
+    const hashRow = {
+      id: header.id,
+      sha256: entrySha256,
+      byteLength: fileBuf.byteLength,
+      headerBytes: doc.headerBytes,
+      ...(summaryRange !== null ? { summaryRange } : {}),
+    };
+    hashes.push(hashRow);
 
     if (header.evidenceTier !== undefined && header.provenance !== undefined) {
       const provRow = {
@@ -610,6 +791,7 @@ export function buildPackIndexes(packDir, opts = {}) {
   }
 
   entries.sort((a, b) => compareCodeUnits(a.id, b.id));
+  hashes.sort((a, b) => compareCodeUnits(a.id, b.id));
   provenanceRows.sort((a, b) => compareCodeUnits(a.id, b.id));
 
   const categories = [...categoryBuckets.keys()]
@@ -663,6 +845,7 @@ export function buildPackIndexes(packDir, opts = {}) {
 
   const serialized = {
     entries: serializeJsonl(entries, { schema: 'indexEntry' }),
+    hashes: serializeJsonl(hashes, { schema: 'hashRow' }),
     categories: serializeJsonl(categories, { schema: 'indexCategory' }),
     tags: serializeJsonl(tags, { schema: 'indexTag' }),
     phrases: serializeJsonl(phrases, { schema: 'indexPhrase' }),
@@ -675,6 +858,7 @@ export function buildPackIndexes(packDir, opts = {}) {
   const indexDir = path.join(canonicalRoot, 'index');
   const files = {
     entries: path.join(indexDir, 'entries.jsonl'),
+    hashes: path.join(indexDir, 'hashes.jsonl'),
     categories: path.join(indexDir, 'categories.jsonl'),
     tags: path.join(indexDir, 'tags.jsonl'),
     phrases: path.join(indexDir, 'phrases.jsonl'),
@@ -685,6 +869,7 @@ export function buildPackIndexes(packDir, opts = {}) {
   };
 
   const shouldWrite = opts.write !== false && opts.dryRun !== true;
+  let compressedFiles = null;
   if (shouldWrite) {
     try {
       const idxStat = fsImpl.lstatSync(indexDir);
@@ -717,6 +902,7 @@ export function buildPackIndexes(packDir, opts = {}) {
     }
 
     atomicWriteUtf8Lf(files.entries, serialized.entries, canonicalRoot, fsImpl);
+    atomicWriteUtf8Lf(files.hashes, serialized.hashes, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.categories, serialized.categories, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.tags, serialized.tags, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.phrases, serialized.phrases, canonicalRoot, fsImpl);
@@ -724,13 +910,19 @@ export function buildPackIndexes(packDir, opts = {}) {
     atomicWriteUtf8Lf(files.provenance, serialized.provenance, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.repos, serialized.repos, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.tombstones, serialized.tombstones, canonicalRoot, fsImpl);
+
+    if (opts.emitCompressedIndex === true || opts.writeCompressedIndex === true) {
+      compressedFiles = writeCompressedIndex(indexDir, serialized, canonicalRoot, fsImpl);
+    }
   }
 
   return {
     pack: packManifest,
     indexDir,
     files,
+    ...(compressedFiles !== null ? { compressedFiles } : {}),
     entries,
+    hashes,
     categories,
     tags,
     phrases,

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { parseJsonl } from '../core/jsonl.mjs';
+import { readHeaderSlice, readSummarySlice, verifyEntryDigest } from './byte-range.mjs';
 import {
   TrustError,
   canTombstone,
@@ -428,6 +429,7 @@ function loadPackUnitFromDir(packDir) {
   }
 
   let entries = [];
+  let hashes = [];
   let realIndexTombstonesPath = null;
   if (realIndexDir !== null) {
     const realEntriesPath = assertContainedRegularFile(
@@ -455,6 +457,14 @@ function loadPackUnitFromDir(packDir) {
           : [];
       entries = joinRollups(rawEntries, tagRows, phraseRows);
     }
+    const realHashesPath = assertContainedRegularFile(
+      canonicalRoot,
+      path.join(realIndexDir, 'hashes.jsonl'),
+      'index/hashes.jsonl'
+    );
+    if (realHashesPath !== null) {
+      hashes = parseJsonl(fs.readFileSync(realHashesPath), { schema: 'hashRow' });
+    }
     realIndexTombstonesPath = assertContainedRegularFile(
       canonicalRoot,
       path.join(realIndexDir, 'tombstones.jsonl'),
@@ -481,8 +491,47 @@ function loadPackUnitFromDir(packDir) {
     trust: pack.trust,
     packDir: canonicalRoot,
     entries,
+    hashes,
     tombstones,
   };
+}
+
+export async function readEntryHeaderFromPack(packDir, entryId, opts = {}) {
+  const unit = loadPackUnitFromDir(packDir);
+  const entry = unit.entries.find((e) => e.id === entryId);
+  if (!entry || typeof entry.path !== 'string') return null;
+  const hashRow = unit.hashes.find((h) => h.id === entryId);
+  if (!hashRow) return null;
+  const realEntryPath = assertContainedRegularFile(
+    unit.packDir,
+    path.join(unit.packDir, ...entry.path.split('/')),
+    entry.path,
+    { required: true }
+  );
+  return readHeaderSlice(realEntryPath, hashRow, { packId: unit.packId, ...opts });
+}
+
+export async function readEntrySummaryFromPack(packDir, entryId, opts = {}) {
+  const unit = loadPackUnitFromDir(packDir);
+  const entry = unit.entries.find((e) => e.id === entryId);
+  if (!entry || typeof entry.path !== 'string') return null;
+  const hashRow = unit.hashes.find((h) => h.id === entryId) ?? {
+    id: entry.id,
+    sha256: entry.sha256,
+    byteLength: entry.byteLength,
+    headerBytes: 0,
+  };
+  const realEntryPath = assertContainedRegularFile(
+    unit.packDir,
+    path.join(unit.packDir, ...entry.path.split('/')),
+    entry.path,
+    { required: true }
+  );
+  const res = await readSummarySlice(realEntryPath, hashRow, opts);
+  if (opts.verifyDigest === true && hashRow.sha256 && res.fallback) {
+    verifyEntryDigest(fs.readFileSync(realEntryPath), hashRow.sha256, entry.path);
+  }
+  return res;
 }
 
 function extractPackUnits(packData) {

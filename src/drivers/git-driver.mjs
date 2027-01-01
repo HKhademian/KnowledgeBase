@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveAuth, tlsOptions } from '../core/constants.mjs';
-import { parseLine1Header, serializeLine1Header } from '../core/header.mjs';
+import { HEADER_LINE_REGEX, parseLine1Header, readEntryDocument, serializeLine1Header } from '../core/header.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
+import { verifyEntryDigest } from '../pack/byte-range.mjs';
 import { buildPackIndexes, computeEntrySha256 } from '../pack/indexer.mjs';
 import { queryPack } from '../pack/query.mjs';
 import {
@@ -711,6 +712,67 @@ export function createGitDriver(source, opts = {}) {
     return joinEntryRollups(rows, tags, phrases);
   }
 
+  async function readAndVerifyGitEntry(repoDir, commitSha, matched, packId, readOpts = {}) {
+    const mdBuf = await readTreeFile(repoDir, commitSha, matched.path, { optional: false });
+    const nlIdx = mdBuf.indexOf(0x0a);
+    const firstLine = (nlIdx === -1 ? mdBuf : mdBuf.subarray(0, nlIdx)).toString('utf8');
+    const hasInline = HEADER_LINE_REGEX.test(firstLine);
+    const shouldProbeSidecars = !hasInline || readOpts.checkSidecars === true;
+
+    let metaInput;
+    let summaryInput;
+    if (shouldProbeSidecars) {
+      metaInput = await readTreeFile(repoDir, commitSha, `${matched.path}.meta`, { optional: true });
+      if (metaInput === null && /\.md$/i.test(matched.path)) {
+        metaInput = await readTreeFile(repoDir, commitSha, `${matched.path.slice(0, -3)}.meta`, {
+          optional: true,
+        });
+      }
+      if (metaInput !== null || readOpts.checkSidecars === true) {
+        summaryInput = await readTreeFile(repoDir, commitSha, `${matched.path}.summary.md`, {
+          optional: true,
+        });
+        if (summaryInput === null && /\.md$/i.test(matched.path)) {
+          summaryInput = await readTreeFile(
+            repoDir,
+            commitSha,
+            `${matched.path.slice(0, -3)}.summary.md`,
+            { optional: true }
+          );
+        }
+      }
+    }
+
+    const parsed = readEntryDocument(mdBuf, {
+      packId,
+      metaInput: metaInput ?? undefined,
+      summaryInput: summaryInput ?? undefined,
+      relPath: matched.path,
+    });
+    if (parsed.header.id !== matched.id) {
+      throw new DriverError(
+        `Entry file '${matched.path}' header id '${parsed.header.id}' does not match '${matched.id}'`,
+        { code: 'KB_ENTRY_ID_MISMATCH', statusCode: 500 }
+      );
+    }
+
+    if (matched.sha256) {
+      const digestBuf =
+        parsed.metaMode === 'sidecar' ? Buffer.from(parsed.canonicalDoc, 'utf8') : mdBuf;
+      try {
+        verifyEntryDigest(digestBuf, matched.sha256, matched.path);
+      } catch (err) {
+        throw new DriverError(err.message, {
+          code: 'KB_ENTRY_DIGEST_MISMATCH',
+          statusCode: 502,
+          cause: err,
+        });
+      }
+    }
+
+    return parsed;
+  }
+
   async function readEntry(entryId, readOpts = {}) {
     if (readOpts !== undefined && !isPlainObject(readOpts)) {
       throw new DriverError('readEntry opts must be a plain object', {
@@ -770,19 +832,14 @@ export function createGitDriver(source, opts = {}) {
 
     const includeBody = readOpts.includeBody === true;
     let bodyMd;
+    let metaMode;
     if (includeBody) {
-      const mdBuf = await readTreeFile(repoDir, commitSha, matched.path, { optional: false });
-      const parsed = parseLine1Header(mdBuf, { packId });
-      if (parsed.header.id !== entryId) {
-        throw new DriverError(
-          `Entry file '${matched.path}' header id '${parsed.header.id}' does not match '${entryId}'`,
-          { code: 'KB_ENTRY_ID_MISMATCH', statusCode: 500 }
-        );
-      }
+      const parsed = await readAndVerifyGitEntry(repoDir, commitSha, matched, packId, readOpts);
       bodyMd = parsed.bodyMd;
+      metaMode = parsed.metaMode;
     }
 
-    return normalizeEntryRecord(matched, {
+    const record = normalizeEntryRecord(matched, {
       includeBody,
       packId,
       sourceId,
@@ -790,6 +847,10 @@ export function createGitDriver(source, opts = {}) {
       tombstoned,
       ...(includeBody ? { bodyMd } : {}),
     });
+    if (readOpts.includeMetaMode === true && metaMode !== undefined) {
+      record.metaMode = metaMode;
+    }
+    return record;
   }
 
   async function query(queryOpts = {}) {
@@ -840,14 +901,7 @@ export function createGitDriver(source, opts = {}) {
     if (includeBody && rawResult.entries.length > 0) {
       for (const entry of rawResult.entries) {
         if (typeof entry.path === 'string' && entry.path.length > 0) {
-          const mdBuf = await readTreeFile(repoDir, commitSha, entry.path, { optional: false });
-          const parsed = parseLine1Header(mdBuf, { packId });
-          if (parsed.header.id !== entry.id) {
-            throw new DriverError(
-              `Entry file '${entry.path}' header id '${parsed.header.id}' does not match '${entry.id}'`,
-              { code: 'KB_ENTRY_ID_MISMATCH', statusCode: 500 }
-            );
-          }
+          const parsed = await readAndVerifyGitEntry(repoDir, commitSha, entry, packId, queryOpts);
           entry.bodyMd = parsed.bodyMd;
         } else {
           entry.bodyMd = '';

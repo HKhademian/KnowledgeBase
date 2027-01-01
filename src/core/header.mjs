@@ -177,3 +177,156 @@ export function serializeLine1Header(header, bodyMd = '', options = {}) {
 
   return bodyMd ? `${line1}\n${bodyMd}` : `${line1}\n`;
 }
+
+const PROHIBITED_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertNoProhibitedMetaKeys(value, pointer = '$') {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertNoProhibitedMetaKeys(value[i], `${pointer}[${i}]`);
+    }
+    return;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (PROHIBITED_META_KEYS.has(key)) {
+        throw new HeaderValidationError(
+          `Sidecar metadata contains prohibited key '${key}' at ${pointer}`,
+          { code: 'KB_HEADER_PROTOTYPE_KEY' }
+        );
+      }
+      assertNoProhibitedMetaKeys(value[key], `${pointer}.${key}`);
+    }
+  }
+}
+
+export function parseMetaSidecar(metaInput, options = {}) {
+  let text;
+  try {
+    text = assertUtf8LfNoBom(metaInput);
+  } catch (err) {
+    throw new HeaderValidationError(err.message, {
+      code: err.code ?? 'KB_HEADER_ENCODING_INVALID',
+      cause: err,
+    });
+  }
+
+  const byteLength = Buffer.byteLength(text, 'utf8');
+  if (byteLength === 0 || text.trim().length === 0) {
+    throw new HeaderValidationError('Sidecar .meta file must not be empty', {
+      code: 'KB_HEADER_INVALID_JSON',
+    });
+  }
+  if (byteLength > HEADER_MAX_BYTES) {
+    throw new HeaderValidationError(
+      `Sidecar .meta exceeds maximum size of ${HEADER_MAX_BYTES} UTF-8 bytes (got ${byteLength} bytes)`,
+      { code: 'KB_HEADER_TOO_LARGE' }
+    );
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new HeaderValidationError(`Sidecar .meta JSON syntax error: ${err.message}`, {
+      code: 'KB_HEADER_INVALID_JSON',
+      cause: err,
+    });
+  }
+
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HeaderValidationError('Sidecar .meta payload must be a JSON object', {
+      code: 'KB_HEADER_SCHEMA_INVALID',
+    });
+  }
+
+  assertNoProhibitedMetaKeys(parsed);
+
+  try {
+    assertValidSchema('header', parsed);
+  } catch (err) {
+    throw new HeaderValidationError(err.message, {
+      code: classifyHeaderSchemaErrorCode(err.errors),
+      errors: err.errors,
+      cause: err,
+    });
+  }
+
+  assertPackPrefix(parsed.id, options.packId);
+
+  return {
+    header: parsed,
+    byteLength,
+  };
+}
+
+export function readEntryDocument(markdownInput, options = {}) {
+  let mdText;
+  try {
+    mdText = assertUtf8LfNoBom(markdownInput);
+  } catch (err) {
+    throw new HeaderValidationError(err.message, {
+      code: err.code ?? 'KB_HEADER_ENCODING_INVALID',
+      cause: err,
+    });
+  }
+
+  const newlineIdx = mdText.indexOf('\n');
+  const line1 = newlineIdx === -1 ? mdText : mdText.slice(0, newlineIdx);
+  const hasInlineHeader = HEADER_LINE_REGEX.test(line1);
+  const hasMetaSidecar = options.metaInput !== undefined && options.metaInput !== null;
+  const hasSummarySidecar = options.summaryInput !== undefined && options.summaryInput !== null;
+  const label = options.relPath ?? 'entry';
+
+  if (hasInlineHeader && hasMetaSidecar) {
+    throw new HeaderValidationError(
+      `Dual-carrier conflict on '${label}': both inline line-1 header and .meta sidecar are present`,
+      { code: 'KB_SIDECAR_CONFLICT' }
+    );
+  }
+
+  let summaryMd = null;
+  if (hasSummarySidecar) {
+    try {
+      summaryMd = assertUtf8LfNoBom(options.summaryInput);
+    } catch (err) {
+      throw new HeaderValidationError(`Invalid .summary.md sidecar for '${label}': ${err.message}`, {
+        code: err.code ?? 'KB_HEADER_ENCODING_INVALID',
+        cause: err,
+      });
+    }
+  }
+
+  if (hasMetaSidecar) {
+    const parsedMeta = parseMetaSidecar(options.metaInput, { packId: options.packId });
+    const canonicalDoc = serializeLine1Header(parsedMeta.header, mdText, {
+      packId: options.packId,
+      strictBody: false,
+    });
+    return {
+      header: parsedMeta.header,
+      bodyMd: mdText,
+      byteLength: parsedMeta.byteLength,
+      headerBytes: 0,
+      metaMode: 'sidecar',
+      summaryMd,
+      canonicalDoc,
+    };
+  }
+
+  const parsedInline = parseLine1Header(mdText, { packId: options.packId });
+  const headerBytes = Buffer.byteLength(line1, 'utf8') + (newlineIdx === -1 ? 0 : 1);
+  const canonicalDoc = serializeLine1Header(parsedInline.header, parsedInline.bodyMd, {
+    packId: options.packId,
+    strictBody: false,
+  });
+  return {
+    header: parsedInline.header,
+    bodyMd: parsedInline.bodyMd,
+    byteLength: parsedInline.byteLength,
+    headerBytes,
+    metaMode: 'inline',
+    summaryMd,
+    canonicalDoc,
+  };
+}

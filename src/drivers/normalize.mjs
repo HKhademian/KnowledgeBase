@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { resolveAuth, tlsOptions } from '../core/constants.mjs';
+import { serializeLine1Header } from '../core/header.mjs';
 import { serializeJsonl } from '../core/jsonl.mjs';
 import {
   BACKEND_TRANSPORT_MAP,
@@ -9,6 +10,7 @@ import {
   assertValidSchema,
   reasonCodeFor,
 } from '../core/schemas.mjs';
+import { computeHeaderBytes, computeSummaryRange } from '../pack/byte-range.mjs';
 import { canonicalizeRepoUri } from '../pack/discovery.mjs';
 import {
   canTombstone,
@@ -22,6 +24,7 @@ import { WINDOWS_RESERVED_DEVICE_RE } from '../storage/path-safety.mjs';
 
 export const INDEX_KINDS = Object.freeze([
   'entries',
+  'hashes',
   'repos',
   'categories',
   'tags',
@@ -32,6 +35,7 @@ export const INDEX_KINDS = Object.freeze([
 export const INDEX_KIND_SCHEMAS = Object.freeze(
   Object.assign(Object.create(null), {
     entries: 'indexEntry',
+    hashes: 'hashRow',
     repos: 'repoEdge',
     categories: 'indexCategory',
     tags: 'indexTag',
@@ -654,6 +658,7 @@ export function computePackIndexProjections(
   const normTrust = normalizeTrust(packTrust);
 
   const entries = [];
+  const hashes = [];
   const categoryBuckets = new Map();
   const tagBuckets = new Map();
   const phraseBuckets = new Map();
@@ -712,6 +717,79 @@ export function computePackIndexProjections(
     assertValidSchema('indexEntry', indexEntry);
     entries.push(indexEntry);
 
+    const headerCandidate = {
+      id: cleanMeta.id,
+      title: cleanMeta.title,
+      category: cleanMeta.category,
+      tags: cleanMeta.tags,
+      phrases: cleanMeta.phrases,
+      updatedAt: cleanMeta.updatedAt,
+      ...(cleanMeta.status !== undefined ? { status: cleanMeta.status } : {}),
+      ...(cleanMeta.version !== undefined ? { version: cleanMeta.version } : {}),
+      ...(cleanMeta.aliases !== undefined ? { aliases: cleanMeta.aliases } : {}),
+      ...(rawMeta.evidenceTier !== undefined ? { evidenceTier: rawMeta.evidenceTier } : {}),
+      ...(rawMeta.provenance !== undefined ? { provenance: rawMeta.provenance } : {}),
+    };
+
+    let hashSha256 = cleanMeta.sha256;
+    let hashByteLength = cleanMeta.byteLength;
+    let hashHeaderBytes = Number.isInteger(rawMeta.headerBytes) ? rawMeta.headerBytes : undefined;
+    let hashSummaryRange =
+      Array.isArray(rawMeta.summaryRange) && rawMeta.summaryRange.length === 2
+        ? rawMeta.summaryRange
+        : null;
+
+    if (typeof row.bodyMd === 'string') {
+      const canonicalDoc = serializeLine1Header(headerCandidate, row.bodyMd, {
+        packId,
+        strictBody: false,
+      });
+      const canonicalBuf = Buffer.from(canonicalDoc, 'utf8');
+      if (!hashSha256) {
+        hashSha256 = crypto.createHash('sha256').update(canonicalBuf).digest('hex');
+      }
+      if (!Number.isInteger(hashHeaderBytes)) {
+        hashHeaderBytes = computeHeaderBytes(canonicalBuf);
+      }
+      if (!Number.isInteger(hashByteLength) || hashByteLength < hashHeaderBytes) {
+        hashByteLength = canonicalBuf.byteLength;
+      }
+      if (hashSummaryRange === null) {
+        const candidateRange = computeSummaryRange(canonicalBuf);
+        if (candidateRange !== null && candidateRange[1] <= hashByteLength) {
+          hashSummaryRange = candidateRange;
+        }
+      }
+    } else {
+      const headerOnlyDoc = serializeLine1Header(headerCandidate, '', {
+        packId,
+        strictBody: false,
+      });
+      const headerOnlyBuf = Buffer.from(headerOnlyDoc, 'utf8');
+      if (!hashSha256) {
+        hashSha256 = crypto.createHash('sha256').update(headerOnlyBuf).digest('hex');
+      }
+      if (!Number.isInteger(hashHeaderBytes)) {
+        hashHeaderBytes = computeHeaderBytes(headerOnlyBuf);
+      }
+      if (!Number.isInteger(hashByteLength) || hashByteLength < hashHeaderBytes) {
+        hashByteLength = hashHeaderBytes;
+      }
+      if (hashSummaryRange !== null && hashSummaryRange[1] > hashByteLength) {
+        hashSummaryRange = null;
+      }
+    }
+
+    const hashRow = {
+      id: cleanMeta.id,
+      sha256: hashSha256,
+      byteLength: hashByteLength,
+      headerBytes: hashHeaderBytes,
+      ...(hashSummaryRange !== null ? { summaryRange: hashSummaryRange } : {}),
+    };
+    assertValidSchema('hashRow', hashRow);
+    hashes.push(hashRow);
+
     if (!categoryBuckets.has(cleanMeta.category)) {
       categoryBuckets.set(cleanMeta.category, new Set());
     }
@@ -744,6 +822,7 @@ export function computePackIndexProjections(
   }
 
   entries.sort((a, b) => compareCodeUnits(a.id, b.id));
+  hashes.sort((a, b) => compareCodeUnits(a.id, b.id));
 
   const categories = [...categoryBuckets.keys()].sort(compareCodeUnits).map((category) => {
     const ids = [...categoryBuckets.get(category)].sort(compareCodeUnits);
@@ -801,6 +880,7 @@ export function computePackIndexProjections(
 
   const serialized = {
     entries: serializeJsonl(entries, { schema: 'indexEntry' }),
+    hashes: serializeJsonl(hashes, { schema: 'hashRow' }),
     repos: serializeJsonl(repos, { schema: 'repoEdge' }),
     categories: serializeJsonl(categories, { schema: 'indexCategory' }),
     tags: serializeJsonl(tags, { schema: 'indexTag' }),
@@ -810,6 +890,7 @@ export function computePackIndexProjections(
 
   return {
     entries,
+    hashes,
     repos,
     categories,
     tags,

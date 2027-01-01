@@ -30,6 +30,7 @@ function isGitRepoRoot(targetDir) {
 
 function collectFromGit(repoDir) {
   const files = new Set();
+  const trackedFiles = new Set();
   const symlinks = new Set();
 
   // 1. Tracked entries via ls-files -z
@@ -39,7 +40,9 @@ function collectFromGit(repoDir) {
   });
   for (const entry of trackedRaw.split('\0')) {
     if (entry.length > 0) {
-      files.add(toPosixPath(entry));
+      const normalized = toPosixPath(entry);
+      files.add(normalized);
+      trackedFiles.add(normalized);
     }
   }
 
@@ -101,6 +104,7 @@ function collectFromGit(repoDir) {
   return {
     mode: 'git',
     files: [...files].sort(),
+    trackedFiles: [...trackedFiles].sort(),
     symlinks: [...symlinks].sort(),
   };
 }
@@ -132,9 +136,11 @@ function collectFromFilesystem(rootDir) {
   }
 
   walk(rootDir, '');
+  const sortedFiles = files.sort();
   return {
     mode: 'fs',
-    files: files.sort(),
+    files: sortedFiles,
+    trackedFiles: sortedFiles,
     symlinks: symlinks.sort(),
   };
 }
@@ -191,6 +197,65 @@ export function findPathCollisions(paths) {
   return collisions;
 }
 
+const COMPRESSED_SOURCE_RE = /\.(zip|gz|tgz|tar|bz2|xz|7z)$/i;
+const ALLOWED_KBPACK_RE = /^(?:releases|dist)\/.+\.kbpack$/i;
+const ALLOWED_DERIVED_GZ_RE = /(?:^|\/)(?:index|dist|out|build|\.kb-cache)\/(?:.+\/)?[^/]+\.jsonl\.gz$/i;
+
+export function isAllowedCompressedArtifact(relPath) {
+  const normalized = toPosixPath(String(relPath));
+  if (normalized.split('/').includes('..')) return false;
+  if (ALLOWED_KBPACK_RE.test(normalized)) return true;
+  if (ALLOWED_DERIVED_GZ_RE.test(normalized)) return true;
+  return false;
+}
+
+export function findOrphanSidecars(paths) {
+  const pathSet = new Set(paths.map((p) => toPosixPath(String(p))));
+  const orphans = [];
+
+  for (const rawPath of pathSet) {
+    let expectedEntry = null;
+    if (/\.md\.meta$/i.test(rawPath)) {
+      expectedEntry = rawPath.slice(0, -'.meta'.length);
+    } else if (/\.meta$/i.test(rawPath)) {
+      expectedEntry = `${rawPath.slice(0, -'.meta'.length)}.md`;
+    } else if (/\.md\.summary\.md$/i.test(rawPath)) {
+      expectedEntry = rawPath.slice(0, -'.summary.md'.length);
+    } else if (/\.summary\.md$/i.test(rawPath)) {
+      expectedEntry = `${rawPath.slice(0, -'.summary.md'.length)}.md`;
+    }
+    if (expectedEntry !== null && !pathSet.has(expectedEntry)) {
+      orphans.push({
+        code: 'KB_ORPHAN_SIDECAR',
+        path: rawPath,
+        expectedEntry,
+      });
+    }
+  }
+
+  orphans.sort((a, b) => a.path.localeCompare(b.path));
+  return orphans;
+}
+
+export function findCompressedSourceBlobs(paths) {
+  const rejected = [];
+  for (const rawPath of paths) {
+    const normalized = toPosixPath(String(rawPath));
+    if (!COMPRESSED_SOURCE_RE.test(normalized)) {
+      continue;
+    }
+    if (isAllowedCompressedArtifact(normalized)) {
+      continue;
+    }
+    rejected.push({
+      code: 'KB_COMPRESSED_SOURCE_FORBIDDEN',
+      path: normalized,
+    });
+  }
+  rejected.sort((a, b) => a.path.localeCompare(b.path));
+  return rejected;
+}
+
 export function checkCollisions(repoDir = process.cwd(), options = {}) {
   const resolvedDir = path.resolve(repoDir);
   if (!fs.existsSync(resolvedDir)) {
@@ -203,12 +268,22 @@ export function checkCollisions(repoDir = process.cwd(), options = {}) {
     : collectFromFilesystem(resolvedDir);
 
   const collisions = findPathCollisions(collected.files);
+  const orphanSidecars = findOrphanSidecars(collected.files);
+  const compressedSourceBlobs = findCompressedSourceBlobs(
+    collected.trackedFiles ?? collected.files
+  );
   return {
-    ok: collisions.length === 0 && collected.symlinks.length === 0,
+    ok:
+      collisions.length === 0 &&
+      collected.symlinks.length === 0 &&
+      orphanSidecars.length === 0 &&
+      compressedSourceBlobs.length === 0,
     mode: collected.mode,
     filesScanned: collected.files.length,
     collisions,
     symlinks: collected.symlinks,
+    orphanSidecars,
+    compressedSourceBlobs,
   };
 }
 
@@ -246,13 +321,19 @@ if (isMain) {
       );
     } else {
       console.error(
-        `check-collisions: FAILED (${result.collisions.length} collision(s), ${result.symlinks.length} symlink(s))`
+        `check-collisions: FAILED (${result.collisions.length} collision(s), ${result.symlinks.length} symlink(s), ${result.orphanSidecars.length} orphan sidecar(s), ${result.compressedSourceBlobs.length} compressed source blob(s))`
       );
       for (const c of result.collisions) {
         console.error(`  [collision:${c.kind}] ${c.paths.join(' <-> ')}`);
       }
       for (const s of result.symlinks) {
         console.error(`  [symlink] ${s}`);
+      }
+      for (const o of result.orphanSidecars) {
+        console.error(`  [${o.code}] ${o.path} (missing ${o.expectedEntry})`);
+      }
+      for (const z of result.compressedSourceBlobs) {
+        console.error(`  [${z.code}] ${z.path}`);
       }
     }
     process.exit(result.ok ? 0 : 1);

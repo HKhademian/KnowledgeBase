@@ -2,10 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { resolveAuth, tlsOptions } from '../core/constants.mjs';
-import { parseLine1Header, serializeLine1Header } from '../core/header.mjs';
+import { HEADER_LINE_REGEX, parseLine1Header, readEntryDocument, serializeLine1Header } from '../core/header.mjs';
 import { assertUtf8LfNoBom, parseJsonl, serializeJsonl } from '../core/jsonl.mjs';
 import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
+import { readFileRange, readHeaderSlice, readSummarySlice, verifyEntryDigest } from '../pack/byte-range.mjs';
 import { buildPackIndexes, computeEntrySha256 } from '../pack/indexer.mjs';
 import { queryPack } from '../pack/query.mjs';
 import { canTombstone, compareTrust, effectiveTrust, normalizeTrust, validateEntryId } from '../pack/trust.mjs';
@@ -30,6 +32,7 @@ const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const OPTIONAL_ROOT_FALLBACK_KINDS = new Set(['repos', 'tombstones']);
 const INDEX_FILE_PATHS = Object.freeze({
   entries: 'index/entries.jsonl',
+  hashes: 'index/hashes.jsonl',
   categories: 'index/categories.jsonl',
   tags: 'index/tags.jsonl',
   phrases: 'index/phrases.jsonl',
@@ -171,7 +174,37 @@ async function readResponseBytesBounded(response, maxBytes) {
   }
 
   const arrBuf = await response.arrayBuffer();
-  const buf = Buffer.from(arrBuf);
+  let buf = Buffer.from(arrBuf);
+  if (buf.byteLength > maxBytes) {
+    throw new DriverError(`Static HTTP response exceeds maximum byte limit (${maxBytes})`, {
+      code: 'KB_RESPONSE_TOO_LARGE',
+      statusCode: 413,
+    });
+  }
+
+  const contentEncoding =
+    typeof response.headers?.get === 'function'
+      ? String(response.headers.get('content-encoding') ?? '').trim().toLowerCase()
+      : '';
+  if (contentEncoding === 'gzip' && buf.byteLength >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+    buf = zlib.gunzipSync(buf, { maxOutputLength: maxBytes });
+  } else if (contentEncoding === 'br' && buf.byteLength > 0) {
+    try {
+      buf = zlib.brotliDecompressSync(buf, { maxOutputLength: maxBytes });
+    } catch (err) {
+      // Native fetch may transparently decompress while leaving Content-Encoding set;
+      // only treat as decoded if the payload is valid UTF-8 text.
+      const head = buf.subarray(0, Math.min(buf.byteLength, 16)).toString('utf8').trimStart();
+      if (!head || !/^[{\[<#]/.test(head)) {
+        throw new DriverError(`Failed to decompress br static HTTP response: ${err.message}`, {
+          code: 'KB_HTTP_DECOMPRESS_ERROR',
+          statusCode: 502,
+          cause: err,
+        });
+      }
+    }
+  }
+
   if (buf.byteLength > maxBytes) {
     throw new DriverError(`Static HTTP response exceeds maximum byte limit (${maxBytes})`, {
       code: 'KB_RESPONSE_TOO_LARGE',
@@ -455,6 +488,7 @@ export function createStaticDriver(source, opts = {}) {
 
     const headers = {
       Accept: 'application/x-ndjson, text/markdown, text/plain, */*',
+      'Accept-Encoding': 'br, gzip',
     };
     if (token && targetOrigin === pinnedOrigin) {
       headers.Authorization = `Bearer ${token}`;
@@ -492,6 +526,124 @@ export function createStaticDriver(source, opts = {}) {
     return readResponseBytesBounded(response, maxBytes);
   }
 
+  async function readEntryRange(relPosixPath, start, end) {
+    assertSafeRelativePosixPath(relPosixPath, 'pack relative path');
+    if (normalizedSource.transport === 'static-fs') {
+      const contained = resolveContainedWriteTarget(localRootPath, relPosixPath, fsImpl, {
+        createParents: false,
+      });
+      if (!contained.exists) {
+        throw new DriverError(`Static pack file not found: '${relPosixPath}'`, {
+          code: 'KB_FILE_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+      const res = readFileRange(contained.realTarget, start, end, { fs: fsImpl });
+      return { ...res, status: 206 };
+    }
+
+    const targetUrl = new URL(relPosixPath, baseUrlString).toString();
+    const targetOrigin = extractOrigin(targetUrl);
+    if (targetOrigin !== pinnedOrigin) {
+      throw new DriverError(
+        `Resolved static-http target origin '${targetOrigin}' escaped pinned origin '${pinnedOrigin}'`,
+        { code: 'KB_SSRF_ORIGIN_DENIED', statusCode: 403 }
+      );
+    }
+    const { token } = await resolveDriverAuthAndTls(normalizedSource, {
+      ...opts,
+      resolveAuthFn: resolveAuth,
+      tlsOptions: opts.tlsOptions ?? tlsOptions,
+    });
+    const headers = {
+      Accept: 'text/markdown, text/plain, */*',
+      Range: `bytes=${start}-${Math.max(start, end - 1)}`,
+    };
+    if (token && targetOrigin === pinnedOrigin) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const signal =
+      opts.signal ??
+      (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(normalizedSource.timeoutMs)
+        : undefined);
+    const response = await ssrfGuard.safeFetch(targetUrl, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      ...(signal ? { signal } : {}),
+    });
+    if (response.status !== 206 && response.status !== 200) {
+      throw new DriverError(
+        `Static HTTP range fetch failed for '${relPosixPath}' with status ${response.status}`,
+        { code: 'KB_HTTP_ERROR', statusCode: response.status }
+      );
+    }
+    const buf = await readResponseBytesBounded(response, maxBytes);
+    const sliced = response.status === 200 ? buf.subarray(start, Math.min(end, buf.byteLength)) : buf;
+    return {
+      status: response.status,
+      headers: response.headers,
+      buffer: sliced,
+      bytesRead: buf.byteLength,
+      start,
+      end: start + sliced.byteLength,
+    };
+  }
+
+  async function readAndVerifyEntryDocument(matched, packId, readOpts = {}) {
+    const mdBuf = await readFileBytes(matched.path, { optional: false });
+    const nlIdx = mdBuf.indexOf(0x0a);
+    const firstLine = (nlIdx === -1 ? mdBuf : mdBuf.subarray(0, nlIdx)).toString('utf8');
+    const hasInline = HEADER_LINE_REGEX.test(firstLine);
+    const shouldProbeSidecars =
+      normalizedSource.transport === 'static-fs' || !hasInline || readOpts.checkSidecars === true;
+
+    let metaInput;
+    let summaryInput;
+    if (shouldProbeSidecars) {
+      metaInput = await readFileBytes(`${matched.path}.meta`, { optional: true });
+      if (metaInput === null && /\.md$/i.test(matched.path)) {
+        metaInput = await readFileBytes(`${matched.path.slice(0, -3)}.meta`, { optional: true });
+      }
+      if (metaInput !== null || readOpts.checkSidecars === true) {
+        summaryInput = await readFileBytes(`${matched.path}.summary.md`, { optional: true });
+        if (summaryInput === null && /\.md$/i.test(matched.path)) {
+          summaryInput = await readFileBytes(`${matched.path.slice(0, -3)}.summary.md`, { optional: true });
+        }
+      }
+    }
+
+    const parsed = readEntryDocument(mdBuf, {
+      packId,
+      metaInput: metaInput ?? undefined,
+      summaryInput: summaryInput ?? undefined,
+      relPath: matched.path,
+    });
+    if (parsed.header.id !== matched.id) {
+      throw new DriverError(
+        `Entry file '${matched.path}' header id '${parsed.header.id}' does not match '${matched.id}'`,
+        { code: 'KB_ENTRY_ID_MISMATCH', statusCode: 500 }
+      );
+    }
+
+    if (matched.sha256) {
+      const digestBuf =
+        parsed.metaMode === 'sidecar' ? Buffer.from(parsed.canonicalDoc, 'utf8') : mdBuf;
+      try {
+        verifyEntryDigest(digestBuf, matched.sha256, matched.path);
+      } catch (err) {
+        throw new DriverError(err.message, {
+          code: 'KB_ENTRY_DIGEST_MISMATCH',
+          statusCode: 502,
+          cause: err,
+        });
+      }
+    }
+
+    return parsed;
+  }
+
   async function getManifest() {
     const rawBuf = await readFileBytes('pack.jsonl', { optional: false });
     const rows = parseJsonl(rawBuf, { schema: 'pack' });
@@ -517,6 +669,15 @@ export function createStaticDriver(source, opts = {}) {
     const indexPath = INDEX_FILE_PATHS[kind] ?? `index/${kind}.jsonl`;
 
     let rawBuf = await readFileBytes(indexPath, { optional: true });
+    if (rawBuf === null) {
+      const gzPath = indexPath.endsWith('.jsonl')
+        ? indexPath.replace(/\.jsonl$/, '.jsonl.gz')
+        : `${indexPath}.gz`;
+      const gzBuf = await readFileBytes(gzPath, { optional: true });
+      if (gzBuf !== null) {
+        rawBuf = zlib.gunzipSync(gzBuf, { maxOutputLength: maxBytes });
+      }
+    }
     if (rawBuf === null && OPTIONAL_ROOT_FALLBACK_KINDS.has(kind)) {
       rawBuf = await readFileBytes(`${kind}.jsonl`, { optional: true });
       if (rawBuf === null) {
@@ -606,14 +767,7 @@ export function createStaticDriver(source, opts = {}) {
     const includeBody = readOpts.includeBody === true;
     let bodyMd;
     if (includeBody) {
-      const mdBuf = await readFileBytes(matched.path, { optional: false });
-      const parsed = parseLine1Header(mdBuf, { packId });
-      if (parsed.header.id !== entryId) {
-        throw new DriverError(
-          `Entry file '${matched.path}' header id '${parsed.header.id}' does not match '${entryId}'`,
-          { code: 'KB_ENTRY_ID_MISMATCH', statusCode: 500 }
-        );
-      }
+      const parsed = await readAndVerifyEntryDocument(matched, packId, readOpts);
       bodyMd = parsed.bodyMd;
     }
 
@@ -664,14 +818,7 @@ export function createStaticDriver(source, opts = {}) {
     if (includeBody && rawResult.entries.length > 0) {
       for (const entry of rawResult.entries) {
         if (typeof entry.path === 'string' && entry.path.length > 0) {
-          const mdBuf = await readFileBytes(entry.path, { optional: false });
-          const parsed = parseLine1Header(mdBuf, { packId });
-          if (parsed.header.id !== entry.id) {
-            throw new DriverError(
-              `Entry file '${entry.path}' header id '${parsed.header.id}' does not match '${entry.id}'`,
-              { code: 'KB_ENTRY_ID_MISMATCH', statusCode: 500 }
-            );
-          }
+          const parsed = await readAndVerifyEntryDocument(entry, packId, queryOpts);
           entry.bodyMd = parsed.bodyMd;
         } else {
           entry.bodyMd = '';
@@ -960,6 +1107,28 @@ export function createStaticDriver(source, opts = {}) {
     };
   }
 
+  async function readEntryHeader(entryId, readOpts = {}) {
+    const manifest = await getManifest();
+    validateEntryId(manifest.packId, entryId);
+    const [rawEntries, hashes] = await Promise.all([getIndex('entries'), getIndex('hashes')]);
+    const matched = rawEntries.find((e) => e.id === entryId);
+    const hashRow = hashes.find((h) => h.id === entryId);
+    if (!matched || !hashRow) return null;
+    const rangeFetcher = ({ start, end }) => readEntryRange(matched.path, start, end);
+    return readHeaderSlice(rangeFetcher, hashRow, { packId: manifest.packId, ...readOpts });
+  }
+
+  async function readEntrySummary(entryId, readOpts = {}) {
+    const manifest = await getManifest();
+    validateEntryId(manifest.packId, entryId);
+    const [rawEntries, hashes] = await Promise.all([getIndex('entries'), getIndex('hashes')]);
+    const matched = rawEntries.find((e) => e.id === entryId);
+    const hashRow = hashes.find((h) => h.id === entryId);
+    if (!matched || !hashRow) return null;
+    const rangeFetcher = ({ start, end }) => readEntryRange(matched.path, start, end);
+    return readSummarySlice(rangeFetcher, hashRow, readOpts);
+  }
+
   return Object.freeze({
     backend: 'static',
     transport: normalizedSource.transport,
@@ -968,6 +1137,9 @@ export function createStaticDriver(source, opts = {}) {
     getManifest,
     getIndex,
     readEntry,
+    readEntryHeader,
+    readEntrySummary,
+    readEntryRange,
     query,
     sync,
     save: (entry, saveOpts) => (isWritable ? saveEntry(entry, saveOpts) : rejectReadOnly('save')),

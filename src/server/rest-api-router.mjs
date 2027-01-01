@@ -3,6 +3,7 @@ import http from 'node:http';
 import { serializeLine1Header } from '../core/header.mjs';
 import { assertUtf8LfNoBom } from '../core/jsonl.mjs';
 import { assertValidSchema, reasonCodeFor } from '../core/schemas.mjs';
+import { formatContentRange, parseHttpRangeHeader } from '../pack/byte-range.mjs';
 import { computeEntrySha256 } from '../pack/indexer.mjs';
 import {
   canTombstone,
@@ -140,6 +141,7 @@ function sendMarkdown(res, statusCode, bodyInput, etag, extraHeaders = {}) {
     'Content-Type': 'text/markdown; charset=utf-8',
     'Cache-Control': 'private, no-cache',
     'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
     ETag: etag,
     'Content-Length': String(body.byteLength),
     ...extraHeaders,
@@ -709,9 +711,11 @@ export function createRestApiRouter(opts = {}) {
         const projections = computePackIndexProjections(packId, head.trust, [], edges);
         jsonlPayload = projections.serialized.repos;
       } else {
-        // Strictly metadata-only read (includeBody: false) — never loads or exposes bodyMd!
+        // Strictly metadata-only read (includeBody: false) for all index kinds except
+        // hashes, which needs body bytes solely to compute exact byte ranges without
+        // ever exposing body prose in the emitted hashRow JSONL.
         const entryRows = await storage.readEntryShard(packId, head.activeSha, {
-          includeBody: false,
+          includeBody: kind === 'hashes',
           includeTombstoned: true,
         });
         const projections = computePackIndexProjections(packId, head.trust, entryRows, []);
@@ -791,6 +795,30 @@ export function createRestApiRouter(opts = {}) {
     if (etagMatchesIfNoneMatch(req.headers['if-none-match'], etag)) {
       sendNotModified(res, etag);
       return;
+    }
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && rangeHeader.trim().length > 0) {
+      const parsedRange = parseHttpRangeHeader(rangeHeader, docBytes.byteLength);
+      if (parsedRange && parsedRange.unsatisfiable) {
+        res.writeHead(416, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'private, no-cache',
+          'X-Content-Type-Options': 'nosniff',
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes */${docBytes.byteLength}`,
+          ETag: etag,
+        });
+        res.end();
+        return;
+      }
+      if (parsedRange) {
+        const slice = docBytes.subarray(parsedRange.start, parsedRange.end + 1);
+        sendMarkdown(res, 206, slice, etag, {
+          'X-KB-Active-Sha': head.activeSha,
+          'Content-Range': formatContentRange(parsedRange.start, parsedRange.end, docBytes.byteLength),
+        });
+        return;
+      }
     }
     sendMarkdown(res, 200, docBytes, etag, { 'X-KB-Active-Sha': head.activeSha });
   }
