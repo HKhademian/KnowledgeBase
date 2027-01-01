@@ -7,7 +7,7 @@ This document matches the setup guide served at https://hkhademian.github.io/kno
 
 - Node.js `>= 20`, with no runtime npm dependencies.
 - Supported on macOS, Linux, Windows, and WSL2.
-- Keep pack files LF-only (`\n`) and do not create symlinks on Windows.
+- Keep Markdown, JSON, and JSONL pack files LF-only (`\n`) and do not create symlinks on Windows.
 - KnowledgeBase is proprietary, All Rights Reserved software. Make sure a written agreement covers your use under `LICENSE` and `TERMS_OF_USE.md`.
 - Never paste secrets, tokens, or credentials into chat. Use OS keychain unlock (`kb daemon unlock <authRef> --stdin`) or local environment variables instead.
 
@@ -41,6 +41,8 @@ node bin/kb.mjs entry read kb-docs/mcp-guide --source kb-docs --outline
 node bin/kb.mjs bootstrap mcp --host vscode --config ./.vscode/mcp.json
 ```
 
+Writing the config registers `kb mcp` with the host; reload or restart your editor or agent session if the 5 read-only tools do not appear right away, then confirm with `kb_sources_list`.
+
 5. Run the 12 diagnostic checks in `kb doctor` (pass `--dir <target>` for a specific workspace) and check the `kb-docs` source:
 
 ```sh
@@ -50,7 +52,7 @@ node bin/kb.mjs source doctor kb-docs
 
 ## Read-Only Query Workflow
 
-Under the default read-only MCP profile (`kb mcp`), read indexes before fetching full documents:
+Under the default read-only MCP profile (`kb mcp`), read indexes before fetching full documents. `kb mcp` connects to `kb-daemon` automatically when it is running (within `150 ms`) and falls back to direct pack reads if it is stopped, so running `kb daemon start` is optional for faster warm searches:
 
 1. `kb_sources_list` lists registered sources and their trust levels.
 2. `kb_search` searches the JSONL metadata indexes without returning document bodies.

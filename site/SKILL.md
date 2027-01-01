@@ -11,7 +11,7 @@ These instructions explain how coding agents should set up and query **Knowledge
 
 1. **Node.js**: Requires Node.js `>= 20`. There are no npm runtime dependencies.
 2. **Platforms**: Works on macOS, Linux, Windows, and WSL2.
-3. **Line endings and links**: Keep Markdown and JSONL pack files LF-only (`\n`). Do not create symlinks on Windows.
+3. **Line endings and links**: Keep Markdown, JSON, and JSONL pack files LF-only (`\n`). Do not create symlinks on Windows.
 4. **License**: KnowledgeBase is proprietary, All Rights Reserved software. Confirm that you are covered by a written agreement under `LICENSE` and `TERMS_OF_USE.md` before installing or running it.
 5. **Secrets**: Never paste secrets, tokens, or credentials into chat. Use OS keychain unlock (`kb daemon unlock <authRef> --stdin`) or local environment variables outside chat transcripts.
 
@@ -89,7 +89,7 @@ node bin/kb.mjs bootstrap mcp --host json-mcpServers --config ./mcp.json
 node bin/kb.mjs bootstrap mcp --host toml --config ./config.toml
 ```
 
-You can also pass `--server-name <id>` and `--instance <name>` when needed.
+Writing the config registers `kb mcp` with the host; reload or restart your editor or agent session if the 5 read-only tools do not appear right away, then confirm with `kb_sources_list`. You can also pass `--server-name <id>` and `--instance <name>` when needed.
 
 ### 6. Run `kb doctor`
 
@@ -105,7 +105,7 @@ Pass `--dir <target>` when checking a specific workspace directory, and pass `--
 
 ## Default Read-Only Query Workflow
 
-By default, `kb mcp` exposes 5 read-only tools: `kb_sources_list`, `kb_search`, `kb_read`, `kb_context`, and `kb_source_doctor`. To keep context usage small, read indexes before fetching full documents:
+By default, `kb mcp` exposes 5 read-only tools: `kb_sources_list`, `kb_search`, `kb_read`, `kb_context`, and `kb_source_doctor`. `kb mcp` connects to `kb-daemon` automatically when it is running (within `150 ms`) and falls back to direct pack reads if it is stopped, so running `kb daemon start` is optional for faster warm searches. To keep context usage small, read indexes before fetching full documents:
 
 1. **`kb_sources_list`** lists registered sources, pack IDs, and trust levels.
 2. **`kb_search`** searches the JSONL metadata indexes without returning document bodies. Filter with `source`, `category`, `tags`, `limit`, `fields`, and `cursor`.
