@@ -1,48 +1,50 @@
-# KnowledgeBase (`kb`) Autonomous Agent Setup Skill
+# KnowledgeBase (`kb`) Agent Setup Guide
 
-Canonical setup and usage instructions for autonomous coding agents configuring **KnowledgeBase (`kb`)**, a pure-Node.js zero-dependency knowledge microkernel.
+These instructions explain how coding agents should set up and query **KnowledgeBase (`kb`)**, a Node.js tool for storing, indexing, and serving Markdown knowledge packs.
 
 - Site: https://hkhademian.github.io/knowledgebase/
-- Machine directory: https://hkhademian.github.io/knowledgebase/llms.txt
-- Public static pack: https://hkhademian.github.io/knowledgebase/kb
+- Directory for agents: https://hkhademian.github.io/knowledgebase/llms.txt
+- Public documentation pack: https://hkhademian.github.io/knowledgebase/kb
 - Repository: https://github.com/HKhademian/knowledgebase
 
-## Prerequisites & Rules
+## Prerequisites and Rules
 
-1. **Runtime**: Node.js `>= 20` (zero npm runtime dependencies).
-2. **Platforms**: Supported on macOS, Linux, Windows, and WSL2.
-3. **Line endings & filesystem**: Keep pack Markdown and JSONL files LF-only (`\n`); do not create symlinks on Windows.
-4. **Licensing**: KnowledgeBase is proprietary, All Rights Reserved software. Verify you operate under an applicable written agreement per `LICENSE` and `TERMS_OF_USE.md` before installing or executing.
-5. **Secrets hygiene**: **Never paste secrets, tokens, or credentials into chat.** Use OS keychain integration (`kb daemon unlock <authRef> --stdin`) or local environment variables outside chat transcripts.
+1. **Node.js**: Requires Node.js `>= 20`. There are no npm runtime dependencies.
+2. **Platforms**: Works on macOS, Linux, Windows, and WSL2.
+3. **Line endings and links**: Keep Markdown and JSONL pack files LF-only (`\n`). Do not create symlinks on Windows.
+4. **License**: KnowledgeBase is proprietary, All Rights Reserved software. Confirm that you are covered by a written agreement under `LICENSE` and `TERMS_OF_USE.md` before installing or running it.
+5. **Secrets**: Never paste secrets, tokens, or credentials into chat. Use OS keychain unlock (`kb daemon unlock <authRef> --stdin`) or local environment variables outside chat transcripts.
 
-## Autonomous Setup Sequence
+## Setup Steps
 
-Run the following steps in order. Prefer `node bin/kb.mjs` directly from the checkout (or `npm link` if a global `kb` shim is explicitly desired).
+Run these steps in order. You can invoke `node bin/kb.mjs` directly from the checkout, or run `npm link` if you want a global `kb` command.
 
-### 1. Locate or Clone Repository
+### 1. Locate or Clone the Repository
 
-If the repository is not already present locally:
+If the repository is not already on disk, clone it:
 
 ```sh
 git clone https://github.com/HKhademian/knowledgebase.git
 cd knowledgebase
 ```
 
-### 2. Verify the CLI
+### 2. Check the CLI
+
+Verify that Node.js runs the CLI:
 
 ```sh
 node bin/kb.mjs --version
 node bin/kb.mjs --help
 ```
 
-Optional isolation: pass `--home <dir>` or set `KB_HOME` to keep state outside `~/.kb`.
+To keep state outside `~/.kb`, pass `--home <dir>` or set the `KB_HOME` environment variable.
 
-### 3. Mount the Public Static Pack
+### 3. Add the Public Documentation Pack
 
-Remote mutations (`static-http`, `rest-api`, `git-remote`) are guarded by a two-step dry-run wall. Run once with `--dry-run` to obtain a single-use `dryRunToken`, then re-run the identical command with `--dry-run-token <token>`:
+Adding or updating a remote source (`static-http`, `rest-api`, or `git-remote`) uses a two-step dry-run confirmation. Run the command once with `--dry-run` to receive a single-use `dryRunToken`, then run the exact same command with `--dry-run-token <token>`:
 
 ```sh
-# Step 1: preview and obtain dryRunToken
+# Step 1: preview the change and get dryRunToken
 node bin/kb.mjs source add kb-public \
   --backend static \
   --transport static-http \
@@ -51,7 +53,7 @@ node bin/kb.mjs source add kb-public \
   --mode ro \
   --dry-run
 
-# Step 2: apply using the returned single-use token
+# Step 2: apply the change with the returned token
 node bin/kb.mjs source add kb-public \
   --backend static \
   --transport static-http \
@@ -61,48 +63,49 @@ node bin/kb.mjs source add kb-public \
   --dry-run-token <token>
 ```
 
-For a local pack directory instead of HTTP, use `--transport static-fs --uri /path/to/pack`.
+To add a local pack directory instead of an HTTP URL, pass `--transport static-fs --uri /path/to/pack`.
 
-### 4. Configure the MCP Host
+### 4. Write the MCP Host Configuration
 
-Generate a host MCP configuration without hand-editing JSON or TOML. Supported `--host` formats are `vscode`, `json-mcpServers`, `toml`, `cli-json-add`, and `native-api`:
+Use `kb bootstrap mcp` to generate host configuration without editing JSON or TOML by hand. Supported `--host` values are `vscode`, `json-mcpServers`, `toml`, `cli-json-add`, and `native-api`:
 
 ```sh
-# Example: VS Code workspace config
+# VS Code workspace configuration
 node bin/kb.mjs bootstrap mcp --host vscode --config ./.vscode/mcp.json
 
-# Example: generic JSON mcpServers config
+# Generic JSON mcpServers configuration
 node bin/kb.mjs bootstrap mcp --host json-mcpServers --config ./mcp.json
 
-# Example: TOML host config
+# TOML configuration
 node bin/kb.mjs bootstrap mcp --host toml --config ./config.toml
 ```
 
-Optional flags: `--server-name <id>` and `--instance <name>`.
+You can also pass `--server-name <id>` and `--instance <name>` when needed.
 
-### 5. Verify with `kb doctor`
+### 5. Run `kb doctor`
 
-Run the 12-point health check (`DOC-01` through `DOC-12`):
+Run the 12 diagnostic checks (`DOC-01` through `DOC-12`) to verify the installation:
 
 ```sh
 node bin/kb.mjs doctor
 ```
 
-Use `--json` for structured output or `--dir <dir>` to target a specific workspace.
+Pass `--json` for structured output, or `--dir <dir>` to check a specific workspace.
 
 ## Default Read-Only Query Workflow
 
-`kb mcp` starts in a **read-only default profile (5 tools)**: `kb_sources_list`, `kb_search`, `kb_read`, `kb_context`, and `kb_source_doctor`. Follow progressive disclosure to keep token usage bounded:
+By default, `kb mcp` exposes 5 read-only tools: `kb_sources_list`, `kb_search`, `kb_read`, `kb_context`, and `kb_source_doctor`. To keep context usage small, read indexes before fetching full documents:
 
-1. **`kb_sources_list`** - Inspect registered sources, pack IDs, and trust tiers.
-2. **`kb_search`** - Search compact JSONL indexes (metadata-only; never returns entry bodies). Narrow with `source`, `category`, `tags`, `limit`, `fields`, and `cursor`.
-3. **`kb_read`** - Fetch a specific entry body, `--outline`, `--section`, or `--line-range` under an explicit `maxBytes` cap (default `8192` B, max `16384` B) and untrusted content envelope.
+1. **`kb_sources_list`** lists registered sources, pack IDs, and trust levels.
+2. **`kb_search`** searches the JSONL metadata indexes without returning document bodies. Filter with `source`, `category`, `tags`, `limit`, `fields`, and `cursor`.
+3. **`kb_read`** fetches a single document body, `--outline`, `--section`, or `--line-range` under a byte limit (`maxBytes` defaults to `8192` bytes, with a maximum of `16384` bytes). Returned text is wrapped as untrusted content.
 
-Additional read-only helpers:
-- **`kb_context`** - Fill an explicit token budget from pack briefs and outlines.
-- **`kb_source_doctor`** - Check connectivity and health for a specific source.
+Two other read-only tools are available:
 
-CLI equivalents:
+- **`kb_context`** collects pack summaries and outlines within a token budget.
+- **`kb_source_doctor`** checks connectivity and health for one source.
+
+The CLI provides matching commands:
 
 ```sh
 node bin/kb.mjs source list
@@ -111,4 +114,4 @@ node bin/kb.mjs entry search "mcp" --source kb-public
 node bin/kb.mjs entry read kb-public/mcp-guide --source kb-public --outline
 ```
 
-Write and sync tools (`14`-tool surface) remain hidden unless **both** `KB_MCP_ENABLE_WRITES=1` and a valid non-symlink `KB_MCP_WORKSPACE_ROOT` are explicitly set by the user.
+The 14-tool write and sync surface stays disabled unless the user sets both `KB_MCP_ENABLE_WRITES=1` and a valid, non-symlink `KB_MCP_WORKSPACE_ROOT`.

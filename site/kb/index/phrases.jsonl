@@ -1,23 +1,22 @@
-{"phrase":"agentic init","count":1,"ids":["kb-public/skill"]}
-{"phrase":"autonomous setup","count":1,"ids":["kb-public/skill"]}
-{"phrase":"cartridge contract","count":1,"ids":["kb-public/rom-contract"]}
+{"phrase":"agent setup","count":1,"ids":["kb-public/skill"]}
 {"phrase":"cli flags","count":1,"ids":["kb-public/cli-reference"]}
 {"phrase":"derived index","count":1,"ids":["kb-public/pack-format"]}
-{"phrase":"dry run wall","count":1,"ids":["kb-public/security-model"]}
+{"phrase":"dry run confirmation","count":1,"ids":["kb-public/security-model"]}
 {"phrase":"ed25519 signing","count":1,"ids":["kb-public/security-model"]}
+{"phrase":"extension package","count":1,"ids":["kb-public/rom-contract"]}
 {"phrase":"install kb","count":1,"ids":["kb-public/quickstart"]}
 {"phrase":"kb commands","count":1,"ids":["kb-public/cli-reference"]}
-{"phrase":"kb microkernel","count":1,"ids":["kb-public/overview"]}
 {"phrase":"kb uri grammar","count":1,"ids":["kb-public/kb-uri"]}
 {"phrase":"line 1 header","count":1,"ids":["kb-public/pack-format"]}
 {"phrase":"links jsonl","count":1,"ids":["kb-public/kb-uri"]}
-{"phrase":"local first knowledgebase","count":1,"ids":["kb-public/overview"]}
+{"phrase":"local ipc","count":1,"ids":["kb-public/security-model"]}
+{"phrase":"local knowledge base","count":1,"ids":["kb-public/overview"]}
 {"phrase":"markdown only prose","count":1,"ids":["kb-public/pack-format"]}
+{"phrase":"markdown packs","count":1,"ids":["kb-public/overview"]}
 {"phrase":"mcp server","count":1,"ids":["kb-public/mcp-guide"]}
 {"phrase":"meta envelope","count":1,"ids":["kb-public/mcp-guide"]}
 {"phrase":"mount static pack","count":1,"ids":["kb-public/quickstart"]}
 {"phrase":"public only","count":1,"ids":["kb-public/kb-uri"]}
 {"phrase":"read only profile","count":1,"ids":["kb-public/mcp-guide"]}
 {"phrase":"rom jsonl","count":1,"ids":["kb-public/rom-contract"]}
-{"phrase":"zero monolith","count":1,"ids":["kb-public/rom-contract"]}
-{"phrase":"zero tcp ipc","count":1,"ids":["kb-public/security-model"]}
+{"phrase":"setup guide","count":1,"ids":["kb-public/skill"]}

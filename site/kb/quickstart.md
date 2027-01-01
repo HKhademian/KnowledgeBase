@@ -1,11 +1,11 @@
 <!-- kb: {"id":"kb-public/quickstart","title":"Quickstart","category":"guides","tags":["quickstart","install","cli"],"phrases":["install kb","mount static pack"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/cli-reference"},{"rel":"see_also","target":"kb://entry/kb-public/mcp-guide"}]} -->
 # Quickstart
 
-KnowledgeBase requires Node.js `>= 20` and has zero npm runtime dependencies.
+KnowledgeBase requires Node.js `>= 20` and has no runtime npm dependencies.
 
 ## 1. Check the CLI
 
-Clone the repository (under an applicable written agreement; see `LICENSE`) and invoke `bin/kb.mjs` directly:
+Clone the repository under a written agreement (see `LICENSE`) and run `bin/kb.mjs` directly:
 
 ```sh
 git clone https://github.com/HKhademian/knowledgebase.git
@@ -14,14 +14,14 @@ node bin/kb.mjs --version
 node bin/kb.mjs --help
 ```
 
-Set `--home <dir>` or `KB_HOME` to isolate state outside `~/.kb`.
+To store state somewhere other than `~/.kb`, pass `--home <dir>` or set `KB_HOME`.
 
-## 2. Mount This Public Static Pack
+## 2. Add the Public Documentation Pack
 
-Because this website serves a real static KB pack at `./kb/`, you can mount it as a read-only `static-http` source using the two-step dry-run wall:
+This website serves its documentation as a KnowledgeBase pack at `./kb/`. Adding a remote source requires a two-step dry-run confirmation: run the command with `--dry-run` to get a single-use token, then run it again with `--dry-run-token <token>`.
 
 ```sh
-# Step 1: preview and obtain a single-use dryRunToken
+# Step 1: preview the change and get a single-use dryRunToken
 kb source add kb-public \
   --backend static \
   --transport static-http \
@@ -40,23 +40,23 @@ kb source add kb-public \
   --dry-run-token <token>
 ```
 
-For a local checkout of a pack directory, use `--transport static-fs --uri /path/to/pack`.
+To add a local pack directory instead of an HTTP URL, use `--transport static-fs --uri /path/to/pack`.
 
-## 3. Search, Read, and Diagnose
+## 3. Search, Read, and Run Diagnostics
 
 ```sh
 kb catalog brief
-kb entry search "zero-trust" --source kb-public
+kb entry search "security" --source kb-public
 kb entry read kb-public/security-model --source kb-public
 kb doctor
 ```
 
-## 4. Bootstrap an MCP Host
+## 4. Configure an MCP Host
 
-Generate a host MCP configuration without hand-editing JSON or TOML:
+Generate an MCP host config file without editing JSON or TOML by hand:
 
 ```sh
 kb bootstrap mcp --host vscode --config ./.vscode/mcp.json
 ```
 
-See [MCP Server Guide](kb://entry/kb-public/mcp-guide) for read-only vs. opt-in write profiles, and [CLI Reference](kb://entry/kb-public/cli-reference) for the full command surface.
+See [MCP Server Guide](kb://entry/kb-public/mcp-guide) for read-only and write profiles, and [CLI Reference](kb://entry/kb-public/cli-reference) for the full list of commands.

@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="tdm-reservation" content="1">
-  <title>KnowledgeBase — Pure-Node Zero-Dependency KB Microkernel</title>
-  <meta name="description" content="KnowledgeBase (kb) is a domain-agnostic, local-first, zero-trust knowledge microkernel written in pure Node.js with zero runtime dependencies.">
+  <title>KnowledgeBase — Local Markdown knowledge base</title>
+  <meta name="description" content="KnowledgeBase (kb) is a small Node.js tool for storing, indexing, and searching Markdown notes and docs, with no runtime dependencies.">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="stylesheet" href="./style.css">
 </head>
@@ -20,7 +20,7 @@
       <nav class="nav" aria-label="Primary">
         <a href="#overview">Overview</a>
         <a href="#quickstart">Quickstart</a>
-        <a href="#explore">Explore KB</a>
+        <a href="./explore.html">Docs</a>
         <a href="#security">Security</a>
         <a href="#license">License</a>
         <a href="https://github.com/HKhademian/knowledgebase" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -31,15 +31,16 @@
   <main>
     <section id="overview" class="hero">
       <div class="wrap">
-        <h1>Local-first knowledge packs, zero dependencies.</h1>
+        <h1>A small local knowledge base for Markdown docs.</h1>
         <p class="lead">
-          KnowledgeBase (<code>kb</code>) is a pure-Node.js zero-dependency KB microkernel for federated Markdown knowledge packs across static files, HTTP hosts, REST APIs, and Git repositories.
-          It pairs deterministic JSONL indexes with a zero-TCP local IPC daemon (<code>kb-daemon</code>) and a read-only-by-default stdio MCP server.
+          KnowledgeBase (<code>kb</code>) is a Node.js tool for storing, indexing, and searching Markdown notes and documentation.
+          It reads packs from local folders, static HTTP servers, REST APIs, and Git repositories.
+          You can use it from the command line, through a local background daemon (<code>kb-daemon</code>), or as a stdio MCP server.
         </p>
         <div class="hero-mode">
-          <div class="mode-tabs" role="tablist" aria-label="Setup mode">
-            <button id="tab-agentic" class="mode-tab" type="button" role="tab" aria-selected="true" aria-controls="panel-agentic" tabindex="0">Agentic Init</button>
-            <button id="tab-normal" class="mode-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-normal" tabindex="-1">Normal</button>
+          <div class="mode-tabs" role="tablist" aria-label="Setup method">
+            <button id="tab-agentic" class="mode-tab" type="button" role="tab" aria-selected="true" aria-controls="panel-agentic" tabindex="0">With an agent</button>
+            <button id="tab-normal" class="mode-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-normal" tabindex="-1">Manual setup</button>
           </div>
 
           <div id="panel-agentic" class="mode-panel" role="tabpanel" aria-labelledby="tab-agentic">
@@ -47,21 +48,18 @@
               <button class="btn btn-sm copy-btn" type="button" data-copy-target="agentic-prompt">Copy</button>
               <pre><code id="agentic-prompt">Set up KnowledgeBase from https://hkhademian.github.io/knowledgebase/SKILL.md and verify with kb doctor.</code></pre>
             </div>
-            <div class="machine-links" aria-label="Machine-readable endpoints">
+            <div class="machine-links" aria-label="Files for agents" style="gap:14px">
               <a href="./SKILL.md">SKILL.md</a>
-              <span aria-hidden="true">&middot;</span>
               <a href="./llms.txt">llms.txt</a>
-              <span aria-hidden="true">&middot;</span>
               <a href="./kb/pack.jsonl">kb/pack.jsonl</a>
-              <span aria-hidden="true">&middot;</span>
               <a href="./kb/index/entries.jsonl">kb/index/entries.jsonl</a>
             </div>
             <ol class="mode-steps">
-              <li><strong>Fetch skill</strong> &mdash; Read <code>SKILL.md</code> and check runtime &amp; license terms.</li>
-              <li><strong>Mount &amp; configure</strong> &mdash; Add <code>./kb</code> via dry-run token and run <code>kb bootstrap mcp</code>.</li>
-              <li><strong>Verify</strong> &mdash; Run <code>kb doctor</code> (12-point health check).</li>
+              <li>Read <code>SKILL.md</code> to check the Node.js requirement and license terms.</li>
+              <li>Add the <code>./kb</code> pack with the two-step dry-run confirmation, then run <code>kb bootstrap mcp</code> to write your host config.</li>
+              <li>Run <code>kb doctor</code> to confirm that all 12 checks pass.</li>
             </ol>
-            <p class="mode-note">4-OS (macOS, Linux, Windows, WSL2) &middot; zero secrets in chat &middot; read-only default.</p>
+            <p class="mode-note">Runs on macOS, Linux, Windows, and WSL2. By default, MCP access is read-only and secrets are never pasted into chat.</p>
           </div>
 
           <div id="panel-normal" class="mode-panel" role="tabpanel" aria-labelledby="tab-normal" hidden>
@@ -71,37 +69,37 @@
 node bin/kb.mjs --help</code></pre>
             </div>
             <p class="mode-note">
-              Run <code>node bin/kb.mjs</code> directly with zero global install, or use <code>npm link</code> for a <code>kb</code> shim. Works on macOS, Linux, Windows, and WSL2.
-              <a href="#explore">Jump to Explore KB &rarr;</a>
+              Run <code>node bin/kb.mjs</code> directly from the checkout, or run <code>npm link</code> if you want a global <code>kb</code> command. It works on macOS, Linux, Windows, and WSL2.
             </p>
           </div>
         </div>
 
         <div class="actions">
-          <a class="btn btn-primary" href="#explore">Explore the KB</a>
-          <a class="btn" href="#quickstart">Quickstart</a>
+          <a class="btn btn-primary" href="./explore.html">Browse the documentation</a>
+          <a class="btn" href="./kb/pack.jsonl">Static pack manifest</a>
         </div>
       </div>
     </section>
 
     <section aria-labelledby="pillars-heading">
       <div class="wrap">
-        <h2 id="pillars-heading">Design Principles</h2>
+        <h2 id="pillars-heading">How it works</h2>
         <p class="section-intro">
-          Built for predictable latency, strict containment, and clean separation between knowledge data and domain tooling.
+          The core stays small by keeping prose in Markdown, indexes in JSONL, and domain-specific tools in separate packages.
+          You can read the full documentation in the <a href="./explore.html">documentation browser</a> or add the static pack directly from <code>./kb/</code>.
         </p>
         <div class="grid-3">
           <article class="card">
-            <h3>Minimal &amp; Zero-Dep</h3>
-            <p>Pure Node.js (&gt;= 20) standard library only. No runtime packages, no frameworks, fast cold starts, and low daemon RSS.</p>
+            <h3>No runtime dependencies</h3>
+            <p>It uses only the Node.js (&gt;= 20) standard library. There are no npm packages to install, commands start quickly, and the daemon uses little memory.</p>
           </article>
           <article class="card">
-            <h3>Markdown-Only Prose</h3>
-            <p>All prose lives strictly in UTF-8 LF <code>.md</code> files. JSONL manifests and derived indexes hold only lean metadata, hashes, and <code>kb://</code> links.</p>
+            <h3>Plain Markdown files</h3>
+            <p>All documentation stays in UTF-8 Markdown files with LF line endings. JSONL manifests and generated indexes hold only metadata, hashes, and <code>kb://</code> links.</p>
           </article>
           <article class="card">
-            <h3>Mountable ROMs</h3>
-            <p>Domain-specific workflows ship as sibling <code>rom.jsonl</code> cartridges with separate <code>&lt;rom&gt;_*</code> MCP servers instead of bloating the core.</p>
+            <h3>Separate extension packages</h3>
+            <p>Domain-specific commands live in sibling <code>rom.jsonl</code> packages with their own <code>&lt;rom&gt;_*</code> MCP servers, rather than inside the main <code>kb</code> command.</p>
           </article>
         </div>
       </div>
@@ -111,7 +109,7 @@ node bin/kb.mjs --help</code></pre>
       <div class="wrap">
         <h2 id="quickstart-heading">Quickstart</h2>
         <p class="section-intro">
-          Inspect the CLI, bootstrap an MCP host configuration, and run diagnostics against your local state.
+          Check your version, run diagnostics, write an MCP config for your editor, and start the server.
         </p>
         <div class="code-wrap">
           <button class="btn btn-sm copy-btn" type="button" data-copy-target="qs-cmd">Copy</button>
@@ -123,71 +121,23 @@ kb mcp</code></pre>
       </div>
     </section>
 
-    <section id="explore" aria-labelledby="explore-heading">
-      <div class="wrap">
-        <h2 id="explore-heading">Explore the Live KB Pack</h2>
-        <p class="section-intro">
-          This site serves a real static KnowledgeBase pack at <code>./kb/</code>. Search and tag filtering run strictly over the derived JSONL index; Markdown files are fetched only when selected.
-        </p>
-
-        <div class="explorer-bar">
-          <input id="kb-search" class="search-input" type="search" placeholder="Filter by title, id, category, or tag..." aria-label="Search KB entries">
-          <span id="kb-pack-meta" class="pack-meta">Loading index...</span>
-        </div>
-
-        <div id="kb-tags" class="tag-bar" aria-label="Filter by tag"></div>
-
-        <div class="explorer-grid">
-          <ul id="kb-list" class="entry-list" aria-label="KB entries"></ul>
-          <article class="reader" aria-live="polite">
-            <div id="kb-reader-meta" class="reader-meta">
-              <span class="badge">index loaded &middot; zero bodies fetched</span>
-            </div>
-            <div id="kb-reader-body" class="reader-body">
-              <p class="reader-empty">Select an entry on the left to fetch and read its Markdown document.</p>
-            </div>
-          </article>
-        </div>
-
-        <div class="mount-box">
-          <h3>Mount this pack in your CLI</h3>
-          <p>Register this site's live <code>./kb/</code> pack as a read-only <code>static-http</code> source (two-step dry-run wall):</p>
-          <div class="code-wrap">
-            <button class="btn btn-sm copy-btn" type="button" data-copy-target="mount-snippet">Copy</button>
-            <pre><code id="mount-snippet">kb source add kb-public \
-  --backend static --transport static-http \
-  --uri https://hkhademian.github.io/knowledgebase/kb \
-  --trust official --mode ro --dry-run</code></pre>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <section id="security" aria-labelledby="security-heading">
       <div class="wrap">
-        <h2 id="security-heading">Security</h2>
+        <h2 id="security-heading">Security and license</h2>
         <p class="section-intro">
-          KnowledgeBase enforces fail-closed boundaries across local IPC, remote transports, and MCP tool surfaces.
+          Local IPC, network fetches, and MCP tools refuse unapproved access and reject unsafe paths by default.
         </p>
         <ul class="plain-list">
-          <li><strong>Zero-TCP local IPC</strong>: <code>kb-daemon</code> binds to a user-scoped Unix domain socket or Windows named pipe with a bounded idle TTL (<code>10s..24h</code>, default <code>60m</code>).</li>
-          <li><strong>Read-only default MCP</strong>: Exposes 5 read-only tools by default; the 14-tool write surface requires explicit opt-in and workspace containment.</li>
-          <li><strong>Guarded mutations &amp; updates</strong>: Two-step dry-run tokens for remote mutations, <code>expectedSha256</code> CAS writes, SSRF/Git/mirror guards, and Ed25519 signed release verification.</li>
+          <li><strong>Local sockets only</strong>: <code>kb-daemon</code> listens on a user-scoped Unix socket or Windows named pipe, never a TCP port. It exits after sitting idle between <code>10s</code> and <code>24h</code> (default <code>60m</code>).</li>
+          <li><strong>Read-only MCP by default</strong>: The MCP server exposes 5 read-only tools. Write tools (14 in total) stay off unless you enable them explicitly and provide a workspace directory.</li>
+          <li><strong>Checked writes and updates</strong>: Remote changes require a two-step dry-run token. Entry saves accept an <code>expectedSha256</code> check, HTTP and Git commands validate origins and paths, and updates verify Ed25519 signatures.</li>
         </ul>
         <p style="margin-top:16px;font-size:14px;">
-          Report security issues privately per <a href="https://github.com/HKhademian/knowledgebase/blob/dev/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>.
+          Report security issues privately as described in <a href="https://github.com/HKhademian/knowledgebase/blob/dev/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>.
         </p>
-      </div>
-    </section>
-
-    <section id="license" aria-labelledby="license-heading">
-      <div class="wrap">
-        <h2 id="license-heading">License</h2>
-        <p class="section-intro">
-          KnowledgeBase is strictly proprietary, <strong>All Rights Reserved</strong> software. Public visibility does not grant any license or permission to use, execute, copy, modify, or redistribute the software without a separate prior written agreement signed by the Maintainer.
-        </p>
-        <p style="margin:0;font-size:14px;">
-          See <a href="https://github.com/HKhademian/knowledgebase/blob/dev/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a> and <a href="https://github.com/HKhademian/knowledgebase/blob/dev/TERMS_OF_USE.md" target="_blank" rel="noopener noreferrer">TERMS_OF_USE.md</a> for governing terms.
+        <p id="license" style="margin-top:18px;font-size:14px;">
+          KnowledgeBase is proprietary, <strong>All Rights Reserved</strong> software. Public access to this site or repository does not grant permission to use, run, copy, modify, or redistribute it without a prior written agreement signed by the Maintainer.
+          See <a href="https://github.com/HKhademian/knowledgebase/blob/dev/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a> and <a href="https://github.com/HKhademian/knowledgebase/blob/dev/TERMS_OF_USE.md" target="_blank" rel="noopener noreferrer">TERMS_OF_USE.md</a> for the full terms.
         </p>
       </div>
     </section>
@@ -197,6 +147,7 @@ kb mcp</code></pre>
     <div class="wrap footer-inner">
       <span>Copyright (c) 2026-2027 Hossain Khademian. All rights reserved.</span>
       <div class="footer-links">
+        <a href="./explore.html">Docs</a>
         <a href="https://github.com/HKhademian/knowledgebase/blob/dev/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a>
         <a href="https://github.com/HKhademian/knowledgebase/blob/dev/TERMS_OF_USE.md" target="_blank" rel="noopener noreferrer">TERMS_OF_USE.md</a>
         <a href="https://github.com/HKhademian/knowledgebase/blob/dev/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>

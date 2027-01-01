@@ -127,7 +127,7 @@
       const b = el('button', 'entry-btn' + (S.id === e.id ? ' active' : ''));
       b.type = 'button';
       b.appendChild(el('span', 'entry-title', e.title));
-      b.appendChild(el('span', 'entry-sub', `${e.id} \u00b7 ${e.category}`));
+      b.appendChild(el('span', 'entry-sub', `${e.id} (${e.category})`));
       b.addEventListener('click', () => openEntry(e.id));
       li.appendChild(b);
       list.appendChild(li);
@@ -243,14 +243,14 @@
       const [pRows, eRows, tRows] = await Promise.all([pR, eR, tR].map((r) => r.text().then(parseJsonl)));
       S.pack = pRows[0] || null; S.entries = eRows; S.allTags = tRows;
       for (const r of tRows) for (const id of r.ids || []) (S.tags.get(id) || S.tags.set(id, []).get(id)).push(r.tag);
-      if (S.pack) meta.textContent = `${S.pack.packId} \u00b7 v${S.pack.version} \u00b7 trust=${S.pack.trust} \u00b7 ${S.entries.length} entries`;
+      if (S.pack) meta.textContent = `${S.pack.packId} version ${S.pack.version} (${S.pack.trust} trust, ${S.entries.length} entries)`;
       renderTags(); renderList();
       const initial = getHashEntryId();
       if (initial && S.entries.some((x) => x.id === initial)) {
         openEntry(initial, { updateHash: false, scroll: true });
       }
     } catch (err) {
-      meta.textContent = `Index unavailable (${err.message}). Serve over HTTP to explore ./kb/.`;
+      meta.textContent = `Could not load the index (${err.message}). Serve this folder over HTTP to browse ./kb/.`;
     }
   }
   document.addEventListener('DOMContentLoaded', init);

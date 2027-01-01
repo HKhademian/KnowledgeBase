@@ -9,12 +9,12 @@ kb [global options] <command> [arguments]
 
 ## Global Options
 
-- `--home <dir>`: Override KB home directory (`--home` > `KB_HOME` > `~/.kb`).
-- `--instance <name>`: Select a named `kb-daemon` instance slug (default: `default`).
-- `--tmp-root <dir>`: Isolate the runtime socket root directory.
-- `--json`: Emit machine-readable JSON with `_meta` envelope accounting on stdout.
+- `--home <dir>`: Override the KB home directory (precedence is `--home`, then `KB_HOME`, then `~/.kb`).
+- `--instance <name>`: Select a named `kb-daemon` instance (default: `default`).
+- `--tmp-root <dir>`: Use a separate root directory for runtime sockets.
+- `--json`: Write machine-readable JSON with `_meta` size accounting to stdout.
 - `--quiet`: Suppress human-readable output.
-- `--help`, `-h`, `--version`: Show usage or version.
+- `--help`, `-h`, `--version`: Print usage information or the version number.
 
 ## Catalog and Pack Commands
 
@@ -48,4 +48,4 @@ kb [global options] <command> [arguments]
 - `kb rom list | rom validate <dir> | rom run <romId> [-- <args...>]`
 - `kb mcp [--instance <name>] [--structured-json]`
 
-Remote mutations (`static-http`, `rest-api`, `git-remote`) require a two-step dry-run wall (`--dry-run` followed by `--dry-run-token <token>`). See [Security Model](kb://entry/kb-public/security-model).
+Remote changes (`static-http`, `rest-api`, and `git-remote`) require a two-step dry-run confirmation (`--dry-run`, then `--dry-run-token <token>`). See [Security Model](kb://entry/kb-public/security-model).

@@ -1,33 +1,33 @@
-<!-- kb: {"id":"kb-public/rom-contract","title":"ROM Cartridge Contract","category":"architecture","tags":["rom","extensibility","plugins"],"phrases":["rom jsonl","cartridge contract","zero monolith"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-public/overview"}]} -->
+<!-- kb: {"id":"kb-public/rom-contract","title":"ROM Cartridge Contract","category":"architecture","tags":["rom","extensibility","plugins"],"phrases":["rom jsonl","extension package"],"updatedAt":"2027-01-01T00:00:00Z","status":"active","edges":[{"rel":"see_also","target":"kb://entry/kb-public/mcp-guide"},{"rel":"see_also","target":"kb://entry/kb-public/overview"}]} -->
 # ROM Cartridge Contract
 
-KnowledgeBase stays domain-agnostic by delegating specialized workflows, parsers, and external integrations to mountable **ROM cartridges**. The core microkernel never absorbs domain-specific logic.
+Domain-specific workflows, parsers, and integrations ship as separate **ROM packages** instead of being built into the core `kb` tool.
 
 ## Sibling `rom.jsonl` Manifest
 
-A ROM pack sits alongside its KB content and declares a single-line `rom.jsonl` manifest (`schemaVersion: 1`):
+A ROM package sits alongside its KB content and includes a single-line `rom.jsonl` manifest (`schemaVersion: 1`):
 
 ```json
 {"schemaVersion":1,"romId":"example","packId":"example-pack","version":"1.0.0","maxTrust":"project","mcpToolPrefix":"example_","publicExportPolicy":"strip","usesLoopbackTcp":false}
 ```
 
-Key schema fields:
+Important fields:
 
 - `romId`: Unique lowercase identifier (`^[a-z0-9][a-z0-9_-]{0,63}$`).
 - `packId`: Associated KB pack namespace.
-- `maxTrust`: Ceiling on trust tier the ROM may claim (`official`, `team`, `project`, `personal`, `local`).
-- `mcpToolPrefix`: Dedicated tool prefix (`<rom>_`) preventing collisions with `kb_*` core tools.
-- `secretPlane`: Declares whether the ROM handles credentials.
-- `publicExportPolicy`: Controls public export behavior (`allow`, `strip`, or `exclude`).
-- `usesLoopbackTcp`: Explicit declaration; zero-TCP is preferred.
-- `romDataDir`: Optional relative data directory rooted under `rom-data/...`.
-- `binary` and `capabilities`: Declared executable name and bounded capability list.
+- `maxTrust`: Highest trust level the ROM may claim (`official`, `team`, `project`, `personal`, or `local`).
+- `mcpToolPrefix`: Tool name prefix (`<rom>_`) so ROM tools do not collide with core `kb_*` tools.
+- `secretPlane`: States whether the ROM handles credentials.
+- `publicExportPolicy`: Controls what happens during public export (`allow`, `strip`, or `exclude`).
+- `usesLoopbackTcp`: States whether the ROM opens a loopback TCP port. Local sockets are preferred.
+- `romDataDir`: Optional relative data directory under `rom-data/...`.
+- `binary` and `capabilities`: Executable name and declared capability list.
 
 ## Separate MCP Servers
 
-Each ROM runs its own MCP server exposing `<rom>_*` tools and registers an endpoint in `endpoints.jsonl` (`stdio`, `streamable-http`, `http-sse`, or `unix-socket`). Core `kb mcp` stays strictly within its 5-tool read-only / 14-tool write budget.
+Each ROM runs its own MCP server exposing `<rom>_*` tools and registers an endpoint in `endpoints.jsonl` (`stdio`, `streamable-http`, `http-sse`, or `unix-socket`). Core `kb mcp` keeps only its 5 read-only tools (or 14 tools when writes are enabled).
 
-## CLI Lifecycle
+## CLI Commands
 
 ```sh
 kb rom list --json
@@ -35,4 +35,4 @@ kb rom validate ./path/to/rom
 kb rom run <romId> -- <args...>
 ```
 
-See [MCP Server Guide](kb://entry/kb-public/mcp-guide) for how core tools and ROM endpoints coexist.
+See [MCP Server Guide](kb://entry/kb-public/mcp-guide) for details on how core tools and ROM endpoints run side by side.

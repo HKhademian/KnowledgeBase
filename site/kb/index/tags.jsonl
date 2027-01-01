@@ -1,6 +1,7 @@
 {"tag":"agent","count":1,"ids":["kb-public/skill"]}
 {"tag":"cli","count":2,"ids":["kb-public/cli-reference","kb-public/quickstart"]}
 {"tag":"commands","count":1,"ids":["kb-public/cli-reference"]}
+{"tag":"core","count":1,"ids":["kb-public/overview"]}
 {"tag":"design","count":1,"ids":["kb-public/overview"]}
 {"tag":"extensibility","count":1,"ids":["kb-public/rom-contract"]}
 {"tag":"graph","count":1,"ids":["kb-public/kb-uri"]}
@@ -11,7 +12,6 @@
 {"tag":"links","count":1,"ids":["kb-public/kb-uri"]}
 {"tag":"markdown","count":1,"ids":["kb-public/pack-format"]}
 {"tag":"mcp","count":2,"ids":["kb-public/mcp-guide","kb-public/skill"]}
-{"tag":"microkernel","count":1,"ids":["kb-public/overview"]}
 {"tag":"overview","count":1,"ids":["kb-public/overview"]}
 {"tag":"pack","count":1,"ids":["kb-public/pack-format"]}
 {"tag":"plugins","count":1,"ids":["kb-public/rom-contract"]}

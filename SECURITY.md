@@ -10,35 +10,35 @@ Security fixes are maintained on the `dev` branch.
 
 ## Reporting a Vulnerability
 
-Please **do not** open a public GitHub issue for security vulnerabilities.
+Do not open a public GitHub issue for security vulnerabilities.
 
-Report suspected vulnerabilities privately using **GitHub Private Vulnerability Reporting**:
+Instead, send a private report through **GitHub Private Vulnerability Reporting**:
 
 - **Report URL**: <https://github.com/HKhademian/knowledgebase/security/advisories/new>
 
-Include:
+Please include:
 
-- A clear description of the issue and affected component (CLI, `kb-daemon` IPC, MCP server, transport/SSRF/Git/mirror guard, updater, or pack/URI parser).
+- A description of the issue and the affected component (CLI, `kb-daemon` IPC, MCP server, HTTP/Git/mirror guard, updater, or pack/URI parser).
 - Steps to reproduce or a minimal proof of concept.
-- Potential security impact and any suggested remediation.
+- The likely impact and any suggested fix.
 
 ## Scope
 
 In scope:
 
-- Bypass of zero-TCP IPC isolation, socket permissions, or instance boundaries.
-- Bypass of SSRF, Git runner, mirror containment, symlink rejection, or workspace containment checks.
-- Bypass of the MCP read-only default profile or two-step dry-run mutation wall.
-- Bypass of Ed25519 release signature or release-pointer containment verification.
-- Injection or XSS in the static site (`site/`) or `kb://` URI parser.
+- Bypassing local IPC isolation, socket permissions, or instance boundaries.
+- Bypassing SSRF, Git runner, mirror path, symlink, or workspace directory checks.
+- Bypassing the read-only MCP default or the two-step dry-run confirmation for remote changes.
+- Bypassing Ed25519 release signature checks or release directory containment checks.
+- Script injection or XSS in the static site (`site/`) or issues in the `kb://` URI parser.
 
 Out of scope:
 
-- Issues requiring prior local code execution as the same OS user outside documented containment boundaries.
-- Social engineering or denial-of-service against third-party infrastructure.
+- Issues that require prior local code execution as the same OS user outside the documented boundaries.
+- Social engineering or denial-of-service attacks against third-party services.
 
-## Response Expectations
+## Response Times
 
-- Acknowledgement of receipt within **5 business days**.
-- Triage and remediation timeline updates as investigation progresses.
-- Coordinated disclosure only after a fix is available and approved by the Maintainer.
+- We aim to acknowledge reports within **5 business days**.
+- We will send updates on triage and fix timelines as investigation proceeds.
+- Coordinated public disclosure happens only after a fix is ready and approved by the Maintainer.
