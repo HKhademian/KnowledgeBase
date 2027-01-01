@@ -112,7 +112,7 @@ function buildEmbeddedDogfoodFixture(destDir) {
  * Portable pack resolution order:
  * 1. process.env.KB_DOCS_PACK (if set and contains pack.jsonl)
  * 2. ../docs relative to cwd (if exists and contains pack.jsonl)
- * 3. Embedded clean-room temp fixture
+ * 3. Embedded synthetic temp fixture
  */
 function resolveDogfoodPackIntoTemp(destDir) {
   const envPack = process.env.KB_DOCS_PACK;

@@ -56,4 +56,4 @@ KnowledgeBase is **All Rights Reserved** proprietary software. No license, right
 - [Access and Notice Terms](TERMS_OF_USE.md)
 - [Security Policy](SECURITY.md)
 
-For written licensing inquiries, contact Hossain Khademian (`HKhademian@users.noreply.github.com`).
+For written licensing inquiries, contact the Maintainer via the Maintainer's GitHub profile (https://github.com/HKhademian).

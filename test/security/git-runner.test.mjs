@@ -271,7 +271,7 @@ describe('SEC-P1-03: Hardened Git runner, origin-pinned GIT_ASKPASS, and realpat
       assert.throws(() => rejectUnsafeGitRepo(root), { code: 'KB_GIT_UNSAFE_CONFIG' });
       fs.writeFileSync(path.join(root, '.git', 'config'), '[core]\n\tfsmonitor = false\n', 'utf8');
 
-      // Submodule manifest rejected (constructed via split fragments for clean-room hygiene)
+      // Submodule manifest rejected (constructed via split fragments for repository hygiene)
       const subFile = path.join(root, ['.', 'git', 'modules'].join(''));
       fs.writeFileSync(subFile, '[submodule "x"]\n', 'utf8');
       assert.throws(() => rejectUnsafeGitRepo(root), { code: 'KB_GIT_SUBMODULE_FORBIDDEN' });

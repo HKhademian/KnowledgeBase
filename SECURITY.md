@@ -12,10 +12,9 @@ Security fixes are maintained on the `dev` branch.
 
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
-Report suspected vulnerabilities privately by emailing:
+Report suspected vulnerabilities privately using **GitHub Private Vulnerability Reporting**:
 
-- **Contact**: Hossain Khademian (`HKhademian@users.noreply.github.com`)
-- **Subject**: `[KnowledgeBase Security] <short summary>`
+- **Report URL**: <https://github.com/HKhademian/knowledgebase/security/advisories/new>
 
 Include:
 

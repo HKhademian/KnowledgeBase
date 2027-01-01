@@ -24,7 +24,7 @@ The Maintainer and contributors accept no responsibility or liability for any ac
 
 ## Contact and separate licenses
 
-Any permission to access, use, modify, redistribute, or perform automated processing must be recorded in a separate written agreement signed by the Maintainer. A request or discussion alone does not grant permission. Inquiries may be directed to Hossain Khademian (HKhademian@users.noreply.github.com).
+Any permission to access, use, modify, redistribute, or perform automated processing must be recorded in a separate written agreement signed by the Maintainer. A request or discussion alone does not grant permission. Inquiries may be directed via the Maintainer's GitHub profile (https://github.com/HKhademian).
 
 ---
 
