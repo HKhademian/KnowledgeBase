@@ -11,6 +11,7 @@ import {
   validateInstanceName,
 } from '../core/constants.mjs';
 import { assertUtf8LfNoBom } from '../core/jsonl.mjs';
+import { formatVersionString, resolveBuildInfo } from '../core/version.mjs';
 import { verifyCaBundleFile } from '../bootstrap/ca-trust.mjs';
 import { applyBootstrapManifest } from '../bootstrap/apply-manifest.mjs';
 import { readBootstrapManifestFromDir } from '../bootstrap/manifest.mjs';
@@ -2435,7 +2436,16 @@ export async function runCli(argv, opts = {}) {
 
   try {
     if (global.version === true) {
-      stdout.write(`kb ${packageVersion()}\n`);
+      if (ctx.json) {
+        const info = resolveBuildInfo();
+        ctx.printJson({
+          version: info.version,
+          commit: info.commit,
+          shortCommit: info.shortCommit,
+        });
+      } else {
+        stdout.write(`${formatVersionString()}\n`);
+      }
       return 0;
     }
     if (global.help === true || rest.length === 0) {
@@ -2541,7 +2551,16 @@ export async function runCli(argv, opts = {}) {
         return 0;
       case 'version':
       case '--version':
-        stdout.write(`kb ${packageVersion()}\n`);
+        if (ctx.json) {
+          const info = resolveBuildInfo();
+          ctx.printJson({
+            version: info.version,
+            commit: info.commit,
+            shortCommit: info.shortCommit,
+          });
+        } else {
+          stdout.write(`${formatVersionString()}\n`);
+        }
         return 0;
       default:
         throw new UsageError(`Unknown command '${command}' (run: kb --help)`);

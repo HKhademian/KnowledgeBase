@@ -6,11 +6,19 @@
 
 - Home page: https://hkhademian.github.io/knowledgebase/
 - Docs browser: https://hkhademian.github.io/knowledgebase/explore.html
-- Setup guide: https://hkhademian.github.io/knowledgebase/SKILL.md
+- Setup guide (router): https://hkhademian.github.io/knowledgebase/SKILL.md
+- Version manifest: https://hkhademian.github.io/knowledgebase/version.json
 - Pack manifest: https://hkhademian.github.io/knowledgebase/kb/pack.json
 - Entries index: https://hkhademian.github.io/knowledgebase/kb/index/entries.jsonl
 - Tags index: https://hkhademian.github.io/knowledgebase/kb/index/tags.jsonl
 - Links index: https://hkhademian.github.io/knowledgebase/kb/index/links.jsonl
+
+## OS Setup Guides
+
+- [macOS Setup Guide](https://hkhademian.github.io/knowledgebase/skills/macos/SKILL.md): Keychain unlock, Unix socket limit, clone and `npm link` or direct shebang.
+- [Linux Setup Guide](https://hkhademian.github.io/knowledgebase/skills/linux/SKILL.md): `libsecret` vs headless scrypt unlock, Unix socket limit, clone and `npm link` or direct shebang.
+- [Windows Setup Guide](https://hkhademian.github.io/knowledgebase/skills/windows/SKILL.md): Credential Manager/GCM, named pipe, no symlinks, invoke via `node`.
+- [WSL Setup Guide](https://hkhademian.github.io/knowledgebase/skills/wsl/SKILL.md): Credential Manager interop vs OIDC fallback, Unix socket limit, clone and `npm link` or direct shebang.
 
 ## Documentation Pack Entries (9)
 

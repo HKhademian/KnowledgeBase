@@ -219,6 +219,69 @@ describe('PA-073 deterministic release bundle builder', () => {
       assert.equal(fs.existsSync(out.sha256Path), true);
       const writtenBundle = fs.readFileSync(out.bundlePath);
       assert.equal(computeBundleSha256(writtenBundle), out.sha256);
+      assert.equal(out.buildInfo.version, '1.4.0');
+      assert.equal(out.buildInfo.builtAt, NOW_ISO);
+      assert.equal(
+        out.manifest.files.some((f) => f.path === 'build-info.json'),
+        true
+      );
+      const parsedBundle = JSON.parse(writtenBundle.toString('utf8'));
+      const buildInfoEntry = parsedBundle.files.find((e) => e.path === 'build-info.json');
+      assert.ok(buildInfoEntry);
+      const buildInfoText = Buffer.from(buildInfoEntry.contentBase64, 'base64').toString('utf8');
+      assert.equal(buildInfoText.endsWith('\n'), true);
+      assert.equal(buildInfoText.includes('\r\n'), false);
+      const parsedInfo = JSON.parse(buildInfoText);
+      assert.equal(parsedInfo.version, '1.4.0');
+      assert.equal(parsedInfo.builtAt, NOW_ISO);
+    });
+  });
+
+  it('emits build-info.json with GITHUB_SHA when present and omits commit cleanly when absent', () => {
+    withTempDir((tmp) => {
+      const srcDir = path.join(tmp, 'pkg');
+      const outDir = path.join(tmp, 'out');
+      fs.mkdirSync(path.join(srcDir, 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(srcDir, 'bin', 'kb.mjs'), '// cli\n', 'utf8');
+
+      const fakeSha = '0123456789abcdef0123456789abcdef01234567';
+      const prevSha = process.env.GITHUB_SHA;
+      process.env.GITHUB_SHA = fakeSha;
+      let withSha;
+      let withoutSha;
+      try {
+        withSha = runBuildRelease({
+          sourceDir: srcDir,
+          outDir: path.join(outDir, 'with-sha'),
+          version: '1.5.0',
+          expiresAt: EXPIRES_ISO,
+          publishedAt: NOW_ISO,
+          channel: 'stable',
+        });
+        delete process.env.GITHUB_SHA;
+        withoutSha = runBuildRelease({
+          sourceDir: srcDir,
+          outDir: path.join(outDir, 'without-sha'),
+          version: '1.5.0',
+          expiresAt: EXPIRES_ISO,
+          publishedAt: NOW_ISO,
+          channel: 'stable',
+        });
+      } finally {
+        if (prevSha === undefined) delete process.env.GITHUB_SHA;
+        else process.env.GITHUB_SHA = prevSha;
+      }
+
+      assert.deepEqual(withSha.buildInfo, {
+        version: '1.5.0',
+        commit: fakeSha,
+        shortCommit: '0123456',
+        builtAt: NOW_ISO,
+      });
+      assert.deepEqual(withoutSha.buildInfo, {
+        version: '1.5.0',
+        builtAt: NOW_ISO,
+      });
     });
   });
 });

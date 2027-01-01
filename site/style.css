@@ -85,4 +85,5 @@ p code,li code{padding:1px 5px;border-radius:4px;background:var(--al);border:1px
 .plain-list strong{color:var(--fg)}
 .site-footer{border-top:1px solid var(--bd);padding:26px 0 36px;font-size:13px}
 .footer-links{gap:16px}
+.footer-version{font-family:var(--mono);font-size:12px}
 @media(max-width:780px){.grid-3,.explorer-grid{grid-template-columns:1fr}.header-inner{flex-direction:column;align-items:flex-start;padding:12px 0}}

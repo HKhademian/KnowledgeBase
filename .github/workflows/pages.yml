@@ -6,6 +6,7 @@ on:
       - dev
     paths:
       - 'site/**'
+      - 'package.json'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -27,12 +28,46 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
       - name: Setup Pages
         uses: actions/configure-pages@v5
+      - name: Stage site and stamp version metadata
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          rm -rf _site
+          cp -R site _site
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const version = String(pkg.version || "").trim();
+            const commit = String(process.env.GITHUB_SHA || "").trim().toLowerCase();
+            const ref = String(process.env.GITHUB_REF_NAME || "").trim();
+            if (!/^[0-9]+\.[0-9]+\.[0-9]+/.test(version)) throw new Error("Invalid package.json version: " + version);
+            if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error("Invalid GITHUB_SHA: " + commit);
+            if (!ref) throw new Error("Missing GITHUB_REF_NAME");
+            const shortCommit = commit.slice(0, 7);
+            const versionJson = { version, commit, shortCommit, ref };
+            fs.writeFileSync(path.join("_site", "version.json"), JSON.stringify(versionJson, null, 2) + "\n", "utf8");
+            const placeholder = "<span class=\"footer-version\">v" + version + "</span>";
+            const replacement = "<a class=\"footer-version\" href=\"https://github.com/HKhademian/knowledgebase/commit/" + commit + "\" target=\"_blank\" rel=\"noopener noreferrer\">v" + version + " (" + shortCommit + ")</a>";
+            for (const file of ["index.html", "explore.html"]) {
+              const target = path.join("_site", file);
+              const html = fs.readFileSync(target, "utf8");
+              const matches = html.split(placeholder).length - 1;
+              if (matches !== 1) throw new Error("Expected exactly 1 version placeholder in " + target + ", found " + matches);
+              fs.writeFileSync(target, html.replace(placeholder, replacement), "utf8");
+            }
+          '
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./site
+          path: ./_site
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

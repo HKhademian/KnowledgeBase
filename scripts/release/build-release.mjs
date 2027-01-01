@@ -1,12 +1,74 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalManifestPayload } from '../../src/updater/ed25519-updater.mjs';
-import { buildReleaseBundle } from '../../src/updater/release-bundle.mjs';
+import { buildReleaseBundle, collectDirectoryEntries } from '../../src/updater/release-bundle.mjs';
+
+const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+function resolveReleaseCommit(options = {}) {
+  const explicit = typeof options.commit === 'string' ? options.commit.trim() : '';
+  if (HEX_SHA_RE.test(explicit)) return explicit.toLowerCase();
+
+  const envSha = typeof process.env.GITHUB_SHA === 'string' ? process.env.GITHUB_SHA.trim() : '';
+  if (HEX_SHA_RE.test(envSha)) return envSha.toLowerCase();
+
+  try {
+    const cwd = options.sourceDir ? path.resolve(options.sourceDir) : process.cwd();
+    const out = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (HEX_SHA_RE.test(out)) return out.toLowerCase();
+  } catch {
+    // Ignore missing git or non-git source directories.
+  }
+
+  return null;
+}
+
+function withBuildInfoEntry(options = {}) {
+  const commit = resolveReleaseCommit(options);
+  const builtAt = options.builtAt ?? options.publishedAt ?? new Date().toISOString();
+  const buildInfo = {
+    version: options.version,
+    ...(commit ? { commit, shortCommit: commit.slice(0, 7) } : {}),
+    builtAt,
+  };
+  const buildInfoContent = Buffer.from(`${JSON.stringify(buildInfo, null, 2)}\n`, 'utf8');
+
+  let baseEntries;
+  if (options.sourceDir !== undefined && options.files !== undefined) {
+    baseEntries = undefined;
+  } else if (options.sourceDir !== undefined) {
+    baseEntries = collectDirectoryEntries(options.sourceDir).filter(
+      (entry) => entry.path.toLowerCase() !== 'build-info.json'
+    );
+    baseEntries.push({ path: 'build-info.json', content: buildInfoContent });
+  } else if (Array.isArray(options.files)) {
+    baseEntries = options.files.filter(
+      (entry) => !(entry && typeof entry.path === 'string' && entry.path.toLowerCase() === 'build-info.json')
+    );
+    baseEntries.push({ path: 'build-info.json', content: buildInfoContent });
+  } else if (options.files && typeof options.files === 'object') {
+    baseEntries = {};
+    for (const [k, v] of Object.entries(options.files)) {
+      if (k.toLowerCase() !== 'build-info.json') {
+        baseEntries[k] = v;
+      }
+    }
+    baseEntries['build-info.json'] = buildInfoContent;
+  }
+
+  return { buildInfo, files: baseEntries };
+}
 
 export function runBuildRelease(options = {}) {
   const outDir = path.resolve(options.outDir ?? path.join(process.cwd(), 'dist', 'release'));
+  const staged = withBuildInfoEntry(options);
   const result = buildReleaseBundle({
     version: options.version,
     expiresAt: options.expiresAt,
@@ -14,8 +76,7 @@ export function runBuildRelease(options = {}) {
     channel: options.channel,
     notes: options.notes,
     schemaVersion: options.schemaVersion,
-    sourceDir: options.sourceDir,
-    files: options.files,
+    ...(staged.files !== undefined ? { files: staged.files } : { sourceDir: options.sourceDir, files: options.files }),
   });
 
   fs.mkdirSync(outDir, { recursive: true });
@@ -44,6 +105,7 @@ export function runBuildRelease(options = {}) {
     bundlePath,
     manifestPath,
     sha256Path,
+    buildInfo: staged.buildInfo,
     manifest: result.manifest,
   };
 }

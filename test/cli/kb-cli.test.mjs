@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { canonicalManifestPayload, serializeReleaseBundle } from '../../src/updater/ed25519-updater.mjs';
+import { formatVersionString } from '../../src/core/version.mjs';
 import { createFixturePack, firstJsonLine, makeSandbox, parseJson, runKb } from './helpers.mjs';
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+const EXPECTED_VERSION_STRING = formatVersionString();
 const REMOTE_ARGS = [
   'source',
   'add',
@@ -43,7 +45,7 @@ describe('PA-035: bin/kb.mjs launcher & kb CLI (TC-P1-07)', () => {
   it('runs via execFile semantics (shell: false, windowsHide: true) and prints --version / --help', async () => {
     const version = await runKb(['--version']);
     assert.equal(version.code, 0);
-    assert.equal(version.stdout.trim(), `kb ${PKG_VERSION}`);
+    assert.equal(version.stdout.trim(), EXPECTED_VERSION_STRING);
 
     const help = await runKb(['--help']);
     assert.equal(help.code, 0);
@@ -596,7 +598,7 @@ describe('PA-035: bin/kb.mjs launcher & kb CLI (TC-P1-07)', () => {
     fs.symlinkSync(path.join(releaseDir, 'src', 'cli'), path.join(releaseDir, 'src', 'cli', 'main.mjs'));
     const symlinked = await runKb(['--home', releaseHome, '--version']);
     assert.equal(symlinked.code, 0);
-    assert.equal(symlinked.stdout.trim(), `kb ${PKG_VERSION}`, 'symlinked release entry must fall back to the bundled CLI');
+    assert.equal(symlinked.stdout.trim(), EXPECTED_VERSION_STRING, 'symlinked release entry must fall back to the bundled CLI');
 
     fs.rmSync(path.join(releaseDir, 'src', 'cli', 'main.mjs'));
     fs.writeFileSync(
@@ -605,7 +607,7 @@ describe('PA-035: bin/kb.mjs launcher & kb CLI (TC-P1-07)', () => {
     );
     const escaping = await runKb(['--home', releaseHome, '--version']);
     assert.equal(escaping.code, 0);
-    assert.equal(escaping.stdout.trim(), `kb ${PKG_VERSION}`);
+    assert.equal(escaping.stdout.trim(), EXPECTED_VERSION_STRING);
   });
 
   it('prevents --home hijack after subcommand or -- and enforces last-wins global option parsing', async () => {
@@ -696,7 +698,7 @@ describe('PA-035: bin/kb.mjs launcher & kb CLI (TC-P1-07)', () => {
     // 6. --home=... after -- or after subcommand cannot hijack kbHome
     const afterDashVersion = await runKb(['--version', '--', `--home=${attackerHome}`]);
     assert.equal(afterDashVersion.code, 0);
-    assert.equal(afterDashVersion.stdout.trim(), `kb ${PKG_VERSION}`);
+    assert.equal(afterDashVersion.stdout.trim(), EXPECTED_VERSION_STRING);
     const subNoLeadingHome = await runKb(['source', 'list', `--home=${attackerHome}`]);
     assert.equal(subNoLeadingHome.code, 2);
     assert.equal(fs.existsSync(markerFile), false);
