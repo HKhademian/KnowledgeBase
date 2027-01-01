@@ -611,7 +611,7 @@ export function buildWindowsPipeHardenCommand(pipePath, opts = {}) {
     '}',
   ].join(' ');
 
-  const script = [
+  const scriptTemplate = [
     '$ErrorActionPreference = "Stop"',
     '$pipePath = $env:KB_PIPE_PATH',
     '$allowSystem = ($env:KB_PIPE_ALLOW_SYSTEM -ne "0")',
@@ -620,7 +620,7 @@ export function buildWindowsPipeHardenCommand(pipePath, opts = {}) {
     '$currentSid = $identity.User.Value',
     '$isElevatedAdmin = (New-Object System.Security.Principal.WindowsPrincipal($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)',
     'try {',
-    `  if (-not ("KbPipeAcl" -as [type])) { Add-Type -Language CSharp -TypeDefinition '${csharp}' }`,
+    '  if (-not ("KbPipeAcl" -as [type])) { Add-Type -Language CSharp -TypeDefinition \'__KB_PIPE_ACL_CSHARP__\' }',
     '  $dacl = New-Object System.Security.AccessControl.DiscretionaryAcl($false, $false, 4)',
     '  $full = [int][System.IO.Pipes.PipeAccessRights]::FullControl',
     '  $allow = [System.Security.AccessControl.AccessControlType]::Allow',
@@ -650,6 +650,9 @@ export function buildWindowsPipeHardenCommand(pipePath, opts = {}) {
     .join('; ')
     .replace(/\{; /g, '{ ')
     .replace(/;\s+\}/g, ' }');
+
+  // Splice C# source after PowerShell delimiter normalization so the trailing C# `; }` is preserved.
+  const script = scriptTemplate.replace('__KB_PIPE_ACL_CSHARP__', () => csharp);
 
   return Object.freeze({
     executable,

@@ -729,7 +729,12 @@ test('SEC-P1-04: Windows Named Pipe prefix enforcement, current-user-only SID AC
   assert.equal((hardenScript.match(/\{/g) || []).length, (hardenScript.match(/\}/g) || []).length);
   assert.equal((hardenScript.match(/\(/g) || []).length, (hardenScript.match(/\)/g) || []).length);
   assert.equal((hardenScript.match(/\[/g) || []).length, (hardenScript.match(/\]/g) || []).length);
-  assert.equal(/\{;|;\s*\}/.test(hardenScript), false);
+  const hardenPsOnly = hardenScript.replace(/-TypeDefinition '[^']*'/, "-TypeDefinition ''");
+  assert.equal(/\{;|;\s*\}/.test(hardenPsOnly), false);
+  // Inline C# extern declarations must preserve their trailing semicolons (including before `}`).
+  assert.ok(hardenScript.includes('IntPtr tmpl);'));
+  assert.ok(hardenScript.includes('CloseHandle(IntPtr h);'));
+  assert.ok(hardenScript.includes('byte[] dacl, IntPtr sacl); }'));
 
   const hardenStrictCmd = buildWindowsPipeHardenCommand(winPaths.pipePath, {
     env: { SystemRoot: 'C:\\Windows' },

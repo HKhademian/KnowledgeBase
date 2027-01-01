@@ -168,15 +168,27 @@ test('canonical kbHome and deterministic hash12 separate home directories and no
     const pathsB = daemonPaths({ home: homeB, tmpRoot: root, uid: 501 });
     assert.notEqual(pathsA.socketPath, pathsB.socketPath);
 
+    const rawUser =
+      process.env.USERNAME || process.env.USER || os.userInfo().username || 'user';
+    const expectedAInput =
+      process.platform === 'win32'
+        ? `${fs.realpathSync(homeA).toLowerCase()}\0default\0${rawUser}`
+        : `${fs.realpathSync(homeA)}\0default`;
     const expectedA = crypto
       .createHash('sha256')
-      .update(`${fs.realpathSync(homeA)}\0default`, 'utf8')
+      .update(expectedAInput, 'utf8')
       .digest('hex')
       .slice(0, 12);
     assert.equal(pathsA.hash12, expectedA);
-    assert.equal(pathsA.socketPath, `${pathsA.dir}/${expectedA}.sock`);
-    assert.equal(path.extname(pathsA.socketPath), '.sock');
-    assert.ok(Buffer.byteLength(pathsA.socketPath, 'utf8') <= 104);
+    if (process.platform === 'win32') {
+      assert.equal(pathsA.transport, 'named-pipe');
+      assert.equal(pathsA.socketPath, pathsA.pipePath);
+      assert.ok(pathsA.socketPath.endsWith(`-${expectedA}`));
+    } else {
+      assert.equal(pathsA.socketPath, `${pathsA.dir}/${expectedA}.sock`);
+      assert.equal(path.extname(pathsA.socketPath), '.sock');
+      assert.ok(Buffer.byteLength(pathsA.socketPath, 'utf8') <= 104);
+    }
 
     const workA = daemonPaths({ home: homeA, tmpRoot: root, uid: 501, instance: 'work' });
     assert.notEqual(workA.hash12, pathsA.hash12);
@@ -201,8 +213,8 @@ test('canonical kbHome and deterministic hash12 separate home directories and no
       expectedWin
     );
 
-    const legacy = detectLegacySocketPath({ home: homeA, tmpRoot: root, uid: 501 });
-    assert.equal(legacy, path.join(root, `kb-501`, LEGACY_SOCKET_FILENAME));
+    const legacy = detectLegacySocketPath({ platform: 'linux', tmpRoot: '/tmp', uid: 501 });
+    assert.equal(legacy, `/tmp/kb-501/${LEGACY_SOCKET_FILENAME}`);
 
     // v1.0 win32 legacy pipe: non-lowercased resolveKbHome(opts) + raw username.
     const legacyWin = detectLegacySocketPath({
