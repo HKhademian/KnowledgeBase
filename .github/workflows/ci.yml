@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    name: Test (${{ matrix.leg }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: macos
+            os: macos-latest
+          - leg: linux
+            os: ubuntu-latest
+          - leg: windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Probe platform capabilities
+        run: node scripts/ci/probe-platform.mjs --leg ${{ matrix.leg }}
+
+      - name: Run full test suite
+        run: node --test
+
+      - name: Run zero-leak and repository gates
+        run: |
+          npm run check:zero-leak
+          npm run check:collisions
+          npm run check:prose-in-json
+          npm run ci:gates
+
+  wsl2:
+    name: Test (wsl2)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js (Windows host)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Probe WSL2 interop and run tests
+        shell: pwsh
+        run: |
+          $wslExe = Get-Command wsl.exe -ErrorAction SilentlyContinue
+          if ($wslExe) {
+            node scripts/ci/probe-platform.mjs --leg wsl2
+          } else {
+            node scripts/ci/probe-platform.mjs --leg wsl2
+          }
+          node --test test/ci/platform-matrix.test.mjs test/ci/cross-os-negative.test.mjs
+          npm run check:zero-leak
+          npm run ci:gates

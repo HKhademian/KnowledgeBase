@@ -18,6 +18,10 @@
     "check:prose-in-json": "node scripts/check-prose-in-json.mjs",
     "check:cost-budget": "node scripts/check-cost-budget.mjs",
     "check:links": "node scripts/check-links.mjs",
-    "check:stale-claims": "node scripts/check-stale-claims.mjs"
+    "check:stale-claims": "node scripts/check-stale-claims.mjs",
+    "ci:matrix": "node scripts/ci/run-matrix.mjs",
+    "ci:gates": "node scripts/ci/check-platform-gates.mjs",
+    "release:build": "node scripts/release/build-release.mjs",
+    "release:sign": "node scripts/release/sign-release.mjs"
   }
 }

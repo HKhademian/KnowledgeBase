@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-sign-attest:
+    name: Build, Sign (Ed25519 KMS/OIDC) & Attest Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run zero-leak and test preflight
+        run: |
+          npm run check:zero-leak
+          npm run check:collisions
+          npm run check:prose-in-json
+          node --test
+
+      - name: Build deterministic release bundle
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          EXPIRES_AT="$(node -e "const d=new Date(); d.setUTCDate(d.getUTCDate()+90); console.log(d.toISOString().replace(/\.\d{3}Z$/,'Z'));")"
+          PUBLISHED_AT="$(node -e "console.log(new Date().toISOString().replace(/\.\d{3}Z$/,'Z'));")"
+          mkdir -p dist/stage dist/release
+          cp -R bin src package.json dist/stage/
+          npm run release:build -- \
+            --source dist/stage \
+            --out dist/release \
+            --version "$VERSION" \
+            --expires-at "$EXPIRES_AT" \
+            --published-at "$PUBLISHED_AT" \
+            --channel stable
+
+      - name: Verify detached Ed25519 signature against PINNED_RELEASE_PUBKEYS
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          KB_RELEASE_KEY_REF: ${{ vars.KB_RELEASE_KEY_REF }}
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          MANIFEST="dist/release/release-${VERSION}.manifest.json"
+          SIG_FILE="dist/release/release-${VERSION}.sig"
+          if [ -z "${KB_RELEASE_KEY_REF:-}" ]; then
+            echo "KB_RELEASE_KEY_REF must be configured as an HSM/KMS/OIDC key reference." >&2
+            exit 1
+          fi
+          if [ ! -f "$SIG_FILE" ]; then
+            echo "External KMS/HSM/OIDC detached signature file $SIG_FILE must be produced before release:sign verification." >&2
+            exit 1
+          fi
+          npm run release:sign -- \
+            --manifest "$MANIFEST" \
+            --signature-file "$SIG_FILE" \
+            --key-ref "$KB_RELEASE_KEY_REF" \
+            --attestation-out "dist/release/release-${VERSION}.attestation.json"
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            import { PINNED_RELEASE_PUBKEYS, verifyReleaseManifest } from './src/updater/ed25519-updater.mjs';
+            const manifest = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+            const sig = fs.readFileSync(process.argv[2], 'utf8').trim();
+            const res = verifyReleaseManifest(manifest, sig, { trustedPubkeys: PINNED_RELEASE_PUBKEYS });
+            console.log(JSON.stringify({ ok: res.ok, version: res.version, matchedKeyIndex: res.matchedKeyIndex }));
+          " "$MANIFEST" "$SIG_FILE"
+
+      - name: Generate SLSA build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/release/*'
