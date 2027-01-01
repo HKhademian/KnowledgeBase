@@ -25,8 +25,19 @@ export const HEADER_LINE_REGEX = /^<!-- kb: (\{.*\}) -->$/;
 export const ENTRY_DENSITY_MAX_BYTES = 250;
 export const LINK_ROW_MAX_BYTES = 160;
 export const LINK_HARD_MAX_BYTES = 256;
+export const PROVENANCE_ROW_MAX_BYTES = 512;
 export const TOMBSTONE_MAX_BYTES = 256;
 export const ROLLUP_WITHOUT_IDS_MAX_BYTES = 128;
+
+export const PROVENANCE_SCALAR_KEYS = Object.freeze([
+  'evidenceTier',
+  'sourceRef',
+  'observedAt',
+  'versionScope',
+  'sourceTrust',
+  'sha256',
+]);
+const PROVENANCE_SCALAR_KEY_SET = new Set(PROVENANCE_SCALAR_KEYS);
 
 const PROSE_KEY_SET = new Set(PROSE_KEYS);
 const SCHEMA_BY_FILE = Object.freeze({
@@ -35,6 +46,8 @@ const SCHEMA_BY_FILE = Object.freeze({
   'index/categories.jsonl': 'indexCategory',
   'index/tags.jsonl': 'indexTag',
   'index/phrases.jsonl': 'indexPhrase',
+  'index/provenance.jsonl': 'provenanceRow',
+  'provenance.jsonl': 'provenanceRow',
   'index/tombstones.jsonl': 'tombstone',
   'tombstones.jsonl': 'tombstone',
   'repos.jsonl': 'repoEdge',
@@ -65,6 +78,14 @@ function collectFiles(root, dir = root, out = []) {
   return out;
 }
 
+function looksLikeProseSentence(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  const words = trimmed.split(/\s+/);
+  return words.length >= 4 || (words.length >= 2 && /[.!?]$/.test(trimmed));
+}
+
 function scanJsonValue(value, pointer, relFile, findings, prosePaths) {
   if (typeof value === 'string') {
     if (/\r|\n/.test(value)) {
@@ -93,6 +114,18 @@ function scanJsonValue(value, pointer, relFile, findings, prosePaths) {
         file: relFile,
         path: childPath,
         message: `prose key '${key}' is not allowed in persisted JSON`,
+      });
+    } else if (
+      PROVENANCE_SCALAR_KEY_SET.has(key) &&
+      typeof value[key] === 'string' &&
+      looksLikeProseSentence(value[key])
+    ) {
+      prosePaths.add(childPath);
+      findings.push({
+        rule: 'prose-value',
+        file: relFile,
+        path: childPath,
+        message: `prose sentence is not allowed in scalar provenance key '${key}'`,
       });
     }
     scanJsonValue(value[key], childPath, relFile, findings, prosePaths);
@@ -285,6 +318,25 @@ function checkDensity(packDir, findings) {
             file: rel,
             path: '$',
             message: `tombstone row exceeds ${TOMBSTONE_MAX_BYTES} B`,
+          });
+        }
+      }
+    } catch {
+      // JSON syntax errors are reported by the row scanner.
+    }
+  }
+
+  for (const rel of ['provenance.jsonl', 'index/provenance.jsonl']) {
+    const provPath = path.join(packDir, ...rel.split('/'));
+    if (!fs.existsSync(provPath)) continue;
+    try {
+      for (const row of readJsonRows(provPath)) {
+        if (Buffer.byteLength(JSON.stringify(row), 'utf8') > PROVENANCE_ROW_MAX_BYTES) {
+          findings.push({
+            rule: 'provenance-density',
+            file: rel,
+            path: '$',
+            message: `provenance row exceeds ${PROVENANCE_ROW_MAX_BYTES} B`,
           });
         }
       }

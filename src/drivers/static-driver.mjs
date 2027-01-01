@@ -724,6 +724,47 @@ export function createStaticDriver(source, opts = {}) {
     const bodyMd = typeof entry.bodyMd === 'string' ? entry.bodyMd : '';
     assertUtf8LfNoBom(bodyMd);
 
+    const slug = rawMeta.id.slice(packId.length + 1);
+    const relPath = assertSafeRelativePosixPath(
+      rawMeta.path ?? entry.path ?? `${slug}.md`,
+      'entry path'
+    );
+    assertStaticEntryPathNotReserved(relPath);
+
+    // Validate containment and read current digest under the same canonical boundary
+    const preCheck = resolveContainedWriteTarget(localRootPath, relPath, fsImpl, {
+      createParents: false,
+    });
+    const existingBuf = preCheck.exists ? fsImpl.readFileSync(preCheck.realTarget) : null;
+
+    let existingHeader = null;
+    if (rawMeta.evidenceTier === undefined || rawMeta.provenance === undefined) {
+      let headerBuf = existingBuf;
+      if (headerBuf === null) {
+        try {
+          const currentEntries = await getIndex('entries');
+          const matched = currentEntries.find((item) => item.id === rawMeta.id);
+          if (matched && typeof matched.path === 'string' && matched.path.length > 0) {
+            headerBuf = await readFileBytes(matched.path, { optional: true });
+          }
+        } catch {
+          headerBuf = null;
+        }
+      }
+      if (headerBuf !== null) {
+        try {
+          existingHeader = parseLine1Header(headerBuf, { packId }).header;
+        } catch {
+          existingHeader = null;
+        }
+      }
+    }
+
+    const evidenceTier =
+      rawMeta.evidenceTier !== undefined ? rawMeta.evidenceTier : existingHeader?.evidenceTier;
+    const provenance =
+      rawMeta.provenance !== undefined ? rawMeta.provenance : existingHeader?.provenance;
+
     const headerCandidate = {
       id: rawMeta.id,
       title: rawMeta.title,
@@ -734,24 +775,14 @@ export function createStaticDriver(source, opts = {}) {
       ...(rawMeta.status !== undefined ? { status: rawMeta.status } : {}),
       ...(rawMeta.version !== undefined ? { version: rawMeta.version } : {}),
       ...(rawMeta.aliases !== undefined ? { aliases: rawMeta.aliases } : {}),
+      ...(evidenceTier !== undefined ? { evidenceTier } : {}),
+      ...(provenance !== undefined ? { provenance } : {}),
     };
     assertValidSchema('header', headerCandidate);
 
-    const slug = rawMeta.id.slice(packId.length + 1);
-    const relPath = assertSafeRelativePosixPath(
-      rawMeta.path ?? entry.path ?? `${slug}.md`,
-      'entry path'
-    );
-    assertStaticEntryPathNotReserved(relPath);
     const docContent = serializeLine1Header(headerCandidate, bodyMd, { packId });
 
-    // Validate containment and read current digest under the same canonical boundary
-    const preCheck = resolveContainedWriteTarget(localRootPath, relPath, fsImpl, {
-      createParents: false,
-    });
-    const currentSha256 = preCheck.exists
-      ? computeEntrySha256(fsImpl.readFileSync(preCheck.realTarget))
-      : null;
+    const currentSha256 = existingBuf !== null ? computeEntrySha256(existingBuf) : null;
     assertEntryCasMatch(currentSha256, {
       expectedSha256: saveOpts.expectedSha256,
       ifAbsent: saveOpts.ifAbsent === true,

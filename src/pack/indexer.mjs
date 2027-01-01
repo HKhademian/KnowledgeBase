@@ -62,6 +62,61 @@ export function computeEntrySha256(content) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
+function canonicalizeJsonValue(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item));
+  }
+  if (value !== null && typeof value === 'object') {
+    const sorted = {};
+    for (const key of Object.keys(value).sort(compareCodeUnits)) {
+      if (value[key] === undefined) continue;
+      sorted[key] = canonicalizeJsonValue(value[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/**
+ * Claim-scope SHA-256 digest backing the sha256 form of provenance.versionScope.
+ * Serializes the parsed header without updatedAt and without provenance.versionScope
+ * (canonical key order at every depth, arrays preserving order), followed by LF (0x0A)
+ * and the exact raw bodyBytes after line 1's LF.
+ */
+export function computeClaimScopeDigest(header, bodyBytes = Buffer.alloc(0)) {
+  if (header === null || typeof header !== 'object' || Array.isArray(header)) {
+    throw new PackIndexError('computeClaimScopeDigest expects a plain header object', {
+      code: 'KB_INVALID_HASH_INPUT',
+    });
+  }
+  if (typeof bodyBytes !== 'string' && !(bodyBytes instanceof Uint8Array)) {
+    throw new PackIndexError('computeClaimScopeDigest expects UTF-8 string or byte array body', {
+      code: 'KB_INVALID_HASH_INPUT',
+    });
+  }
+
+  const scopedHeader = { ...header };
+  delete scopedHeader.updatedAt;
+  if (
+    scopedHeader.provenance !== null &&
+    typeof scopedHeader.provenance === 'object' &&
+    !Array.isArray(scopedHeader.provenance)
+  ) {
+    const scopedProv = { ...scopedHeader.provenance };
+    delete scopedProv.versionScope;
+    scopedHeader.provenance = scopedProv;
+  }
+
+  const headerJson = JSON.stringify(canonicalizeJsonValue(scopedHeader));
+  const bodyBuf = typeof bodyBytes === 'string' ? Buffer.from(bodyBytes, 'utf8') : bodyBytes;
+  return crypto
+    .createHash('sha256')
+    .update(headerJson, 'utf8')
+    .update(Buffer.from([0x0a]))
+    .update(bodyBuf)
+    .digest('hex');
+}
+
 export function detectCaseCollisions(relPaths) {
   const fileBuckets = new Map();
   const dirBuckets = new Map();
@@ -409,6 +464,7 @@ export function buildPackIndexes(packDir, opts = {}) {
 
   const seenEntryIds = new Map();
   const entries = [];
+  const provenanceRows = [];
   const entryDocs = [];
   const categoryBuckets = new Map();
   const tagBuckets = new Map();
@@ -421,6 +477,23 @@ export function buildPackIndexes(packDir, opts = {}) {
     const fileBuf = fsImpl.readFileSync(absFilePath);
     const { header } = parseLine1Header(fileBuf, { packId });
     validateEntryId(packId, header.id);
+
+    const lfIdx = fileBuf.indexOf(0x0a);
+    const bodyBytes = lfIdx === -1 ? Buffer.alloc(0) : fileBuf.subarray(lfIdx + 1);
+    if (
+      header.provenance &&
+      typeof header.provenance.versionScope === 'string' &&
+      header.provenance.versionScope.startsWith('sha256:')
+    ) {
+      const expectedDigest = header.provenance.versionScope.slice('sha256:'.length);
+      const actualDigest = computeClaimScopeDigest(header, bodyBytes);
+      if (expectedDigest !== actualDigest) {
+        throw new PackIndexError(
+          `Claim-scope digest mismatch in '${relPath}' for '${header.id}'`,
+          { code: 'KB_VERSION_SCOPE_MISMATCH' }
+        );
+      }
+    }
 
     // Index-time validation of header kb:// link targets (strict grammar, zero I/O).
     if (opts.allowMalformedLinks !== true) {
@@ -465,13 +538,14 @@ export function buildPackIndexes(packDir, opts = {}) {
     const sortedTags = [...new Set(header.tags)].sort(compareCodeUnits);
     const sortedPhrases = [...new Set(header.phrases)].sort(compareCodeUnits);
 
+    const entrySha256 = computeEntrySha256(fileBuf);
     const indexEntry = {
       id: header.id,
       path: relPath,
       title: header.title,
       category: header.category,
       updatedAt: header.updatedAt,
-      sha256: computeEntrySha256(fileBuf),
+      sha256: entrySha256,
       byteLength: fileBuf.byteLength,
     };
     if (header.status !== undefined) {
@@ -482,6 +556,25 @@ export function buildPackIndexes(packDir, opts = {}) {
     }
 
     entries.push(indexEntry);
+
+    if (header.evidenceTier !== undefined && header.provenance !== undefined) {
+      const provRow = {
+        id: header.id,
+        evidenceTier: header.evidenceTier,
+        observedAt: header.provenance.observedAt,
+        versionScope: header.provenance.versionScope,
+        sourceTrust: header.provenance.sourceTrust,
+        sourceRef: header.provenance.sourceRef,
+        sha256: entrySha256,
+      };
+      if (Buffer.byteLength(JSON.stringify(provRow), 'utf8') > 512) {
+        delete provRow.sourceRef;
+      }
+      if (Buffer.byteLength(JSON.stringify(provRow), 'utf8') > 512) {
+        delete provRow.sha256;
+      }
+      provenanceRows.push(provRow);
+    }
 
     if (!categoryBuckets.has(header.category)) {
       categoryBuckets.set(header.category, new Set());
@@ -517,6 +610,7 @@ export function buildPackIndexes(packDir, opts = {}) {
   }
 
   entries.sort((a, b) => compareCodeUnits(a.id, b.id));
+  provenanceRows.sort((a, b) => compareCodeUnits(a.id, b.id));
 
   const categories = [...categoryBuckets.keys()]
     .sort(compareCodeUnits)
@@ -573,6 +667,7 @@ export function buildPackIndexes(packDir, opts = {}) {
     tags: serializeJsonl(tags, { schema: 'indexTag' }),
     phrases: serializeJsonl(phrases, { schema: 'indexPhrase' }),
     links: serializeLinks(links),
+    provenance: serializeJsonl(provenanceRows, { schema: 'provenanceRow' }),
     repos: serializeJsonl(repos, { schema: 'repoEdge' }),
     tombstones: serializeJsonl(tombstones, { schema: 'tombstone' }),
   };
@@ -584,6 +679,7 @@ export function buildPackIndexes(packDir, opts = {}) {
     tags: path.join(indexDir, 'tags.jsonl'),
     phrases: path.join(indexDir, 'phrases.jsonl'),
     links: path.join(indexDir, 'links.jsonl'),
+    provenance: path.join(indexDir, 'provenance.jsonl'),
     repos: path.join(indexDir, ROOT_REPOS_MANIFEST),
     tombstones: path.join(indexDir, ROOT_TOMBSTONES_MANIFEST),
   };
@@ -625,6 +721,7 @@ export function buildPackIndexes(packDir, opts = {}) {
     atomicWriteUtf8Lf(files.tags, serialized.tags, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.phrases, serialized.phrases, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.links, serialized.links, canonicalRoot, fsImpl);
+    atomicWriteUtf8Lf(files.provenance, serialized.provenance, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.repos, serialized.repos, canonicalRoot, fsImpl);
     atomicWriteUtf8Lf(files.tombstones, serialized.tombstones, canonicalRoot, fsImpl);
   }
@@ -638,6 +735,7 @@ export function buildPackIndexes(packDir, opts = {}) {
     tags,
     phrases,
     links,
+    provenance: provenanceRows,
     linkErrors: linkExtraction.errors,
     linkDiagnostics,
     repos,

@@ -56,6 +56,97 @@ export const TRANSPORTS = Object.freeze([
 
 export const SOURCE_MODES = Object.freeze(['ro', 'rw']);
 
+export const EVIDENCE_TIERS = Object.freeze([
+  'verified-live',
+  'verified-code',
+  'inferred',
+  'unproven',
+  'user-statement',
+  'reported-by-peer',
+]);
+
+export const SOURCE_TRUST_LEVELS = Object.freeze([
+  'first-party',
+  'tool-verified',
+  'third-party',
+  'peer-reported',
+  'unknown',
+]);
+
+// Secret-shape regexes assembled from split fragments so the source file itself
+// never carries literal token prefixes.
+const SECRET_SOURCE_REF_PATTERNS = Object.freeze([
+  new RegExp(
+    [
+      '-----',
+      'BEGIN\\s+(?:[A-Z0-9 ]+\\s+)?',
+      'PRIVATE\\s+KEY',
+      '(?:\\s+[A-Z0-9 ]+)?',
+      '-----',
+    ].join('')
+  ),
+  new RegExp(
+    '\\b' +
+      ['ey', 'J'].join('') +
+      '[A-Za-z0-9_-]{8,}\\.' +
+      ['ey', 'J'].join('') +
+      '[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b'
+  ),
+  new RegExp(
+    '\\b(?:' +
+      ['gh', 'p_'].join('') +
+      '[A-Za-z0-9_]{20,}|' +
+      ['github_', 'pat_'].join('') +
+      '[A-Za-z0-9_]{20,}|' +
+      ['gl', 'pat-'].join('') +
+      '[A-Za-z0-9_-]{20,}|' +
+      ['AK', 'IA'].join('') +
+      '[0-9A-Z]{16}|' +
+      ['AI', 'za'].join('') +
+      '[0-9A-Za-z_-]{35}|(?:' +
+      ['sk', '-proj-'].join('') +
+      '|' +
+      ['sk', '-ant-'].join('') +
+      '|' +
+      ['xo', 'xb-'].join('') +
+      ')[A-Za-z0-9_-]{12,})\\b'
+  ),
+]);
+
+export function isSafeSourceRef(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 512) return false;
+  if (/[\x00-\x1f\x7f]/.test(value)) return false;
+  if (value.startsWith('/') || value.startsWith('//') || value.startsWith('\\\\')) return false;
+  if (value.includes('\\')) return false;
+  if (/^[A-Za-z]:/.test(value)) return false;
+  const segments = value.split('/');
+  for (const seg of segments) {
+    if (seg === '..') return false;
+  }
+  for (const re of SECRET_SOURCE_REF_PATTERNS) {
+    if (re.test(value)) return false;
+  }
+  return true;
+}
+
+export const PROVENANCE_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/provenance',
+  type: 'object',
+  additionalProperties: false,
+  required: ['sourceRef', 'observedAt', 'versionScope', 'sourceTrust'],
+  properties: Object.freeze({
+    sourceRef: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 512,
+      format: 'source-ref',
+    }),
+    observedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    versionScope: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    sourceTrust: Object.freeze({ type: 'string', enum: SOURCE_TRUST_LEVELS }),
+  }),
+});
+
 export const EDGE_RELATIONS = Object.freeze([
   'supersedes',
   'depends_on',
@@ -176,6 +267,8 @@ export const HEADER_SCHEMA = Object.freeze({
       type: 'array',
       items: Object.freeze({ type: 'string', minLength: 1, maxLength: 512 }),
     }),
+    evidenceTier: Object.freeze({ type: 'string', enum: EVIDENCE_TIERS }),
+    provenance: PROVENANCE_SCHEMA,
   }),
 });
 
@@ -568,6 +661,27 @@ export const BOOTSTRAP_MANIFEST_SCHEMA = Object.freeze({
   }),
 });
 
+export const PROVENANCE_ROW_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/provenanceRow',
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'evidenceTier', 'observedAt', 'versionScope', 'sourceTrust'],
+  properties: Object.freeze({
+    id: Object.freeze({ type: 'string', minLength: 3, maxLength: 256, pattern: ENTRY_ID_PATTERN }),
+    evidenceTier: Object.freeze({ type: 'string', enum: EVIDENCE_TIERS }),
+    observedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    versionScope: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    sourceTrust: Object.freeze({ type: 'string', enum: SOURCE_TRUST_LEVELS }),
+    sourceRef: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 512,
+      format: 'source-ref',
+    }),
+    sha256: Object.freeze({ type: 'string', pattern: SHA256_PATTERN }),
+  }),
+});
+
 export const SCHEMAS = Object.freeze({
   pack: PACK_SCHEMA,
   header: HEADER_SCHEMA,
@@ -577,6 +691,7 @@ export const SCHEMAS = Object.freeze({
   indexCategory: INDEX_CATEGORY_SCHEMA,
   indexTag: INDEX_TAG_SCHEMA,
   indexPhrase: INDEX_PHRASE_SCHEMA,
+  provenanceRow: PROVENANCE_ROW_SCHEMA,
   catalog: CATALOG_SCHEMA,
   source: SOURCE_SCHEMA,
   endpoint: ENDPOINT_SCHEMA,
@@ -753,6 +868,12 @@ function validateNode(schema, value, pointer, errors, ctx = { persisted: false }
       errors.push({
         path: pointer,
         message: 'must be a safe relative POSIX path without leading /, \\, //, or ./.. segments',
+      });
+    }
+    if (schema.format === 'source-ref' && !isSafeSourceRef(value)) {
+      errors.push({
+        path: pointer,
+        message: 'must be a safe relative POSIX path or opaque artifact id without secrets',
       });
     }
   }

@@ -539,6 +539,12 @@ export function createDynamicDriver(source, opts = {}) {
     }
 
     const pinnedMeta = { ...entry.meta };
+    if (entry.meta.evidenceTier !== undefined) {
+      pinnedMeta.evidenceTier = entry.meta.evidenceTier;
+    }
+    if (entry.meta.provenance !== undefined) {
+      pinnedMeta.provenance = entry.meta.provenance;
+    }
     if (pinnedMeta.updatedAt === undefined) {
       const pinnedExisting =
         typeof dryRunToken === 'string' ? pinnedUpdatedAtByToken.get(dryRunToken) : undefined;

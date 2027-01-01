@@ -17,6 +17,7 @@
     "check:zero-leak": "node scripts/check-zero-leak.mjs",
     "check:prose-in-json": "node scripts/check-prose-in-json.mjs",
     "check:cost-budget": "node scripts/check-cost-budget.mjs",
-    "check:links": "node scripts/check-links.mjs"
+    "check:links": "node scripts/check-links.mjs",
+    "check:stale-claims": "node scripts/check-stale-claims.mjs"
   }
 }

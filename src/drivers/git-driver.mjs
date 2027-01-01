@@ -1035,6 +1035,39 @@ export function createGitDriver(source, opts = {}) {
     const bodyMd = typeof entry.bodyMd === 'string' ? entry.bodyMd : '';
     assertUtf8LfNoBom(bodyMd);
 
+    const slug = rawMeta.id.slice(packId.length + 1);
+    const relPath = assertSafeRelativePosixPath(
+      rawMeta.path ?? entry.path ?? `${slug}.md`,
+      'entry path'
+    );
+    assertEntryPathNotReserved(relPath);
+
+    let existingHeader = null;
+    if (rawMeta.evidenceTier === undefined || rawMeta.provenance === undefined) {
+      const repoDir = await ensureMirrorReady();
+      const commitSha = await resolveCommitSha(repoDir);
+      let existingBuf = await readTreeFile(repoDir, commitSha, relPath, { optional: true });
+      if (existingBuf === null) {
+        const joined = await loadJoinedEntries(repoDir, commitSha);
+        const matched = joined.find((item) => item.id === rawMeta.id);
+        if (matched && typeof matched.path === 'string' && matched.path.length > 0) {
+          existingBuf = await readTreeFile(repoDir, commitSha, matched.path, { optional: true });
+        }
+      }
+      if (existingBuf !== null) {
+        try {
+          existingHeader = parseLine1Header(existingBuf, { packId }).header;
+        } catch {
+          existingHeader = null;
+        }
+      }
+    }
+
+    const evidenceTier =
+      rawMeta.evidenceTier !== undefined ? rawMeta.evidenceTier : existingHeader?.evidenceTier;
+    const provenance =
+      rawMeta.provenance !== undefined ? rawMeta.provenance : existingHeader?.provenance;
+
     const pinnedUpdatedAt = resolvePinnedTimestamp(rawMeta.updatedAt, saveOpts.dryRunToken);
     const headerCandidate = {
       id: rawMeta.id,
@@ -1046,15 +1079,11 @@ export function createGitDriver(source, opts = {}) {
       ...(rawMeta.status !== undefined ? { status: rawMeta.status } : {}),
       ...(rawMeta.version !== undefined ? { version: rawMeta.version } : {}),
       ...(rawMeta.aliases !== undefined ? { aliases: rawMeta.aliases } : {}),
+      ...(evidenceTier !== undefined ? { evidenceTier } : {}),
+      ...(provenance !== undefined ? { provenance } : {}),
     };
     assertValidSchema('header', headerCandidate);
 
-    const slug = rawMeta.id.slice(packId.length + 1);
-    const relPath = assertSafeRelativePosixPath(
-      rawMeta.path ?? entry.path ?? `${slug}.md`,
-      'entry path'
-    );
-    assertEntryPathNotReserved(relPath);
     const docContent = serializeLine1Header(headerCandidate, bodyMd, { packId });
 
     const expectedSha256 = saveOpts.expectedSha256;

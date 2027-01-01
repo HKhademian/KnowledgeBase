@@ -24,6 +24,32 @@ export class HeaderValidationError extends Error {
   }
 }
 
+function classifyHeaderSchemaErrorCode(errors) {
+  if (!Array.isArray(errors) || errors.length === 0) {
+    return 'KB_HEADER_SCHEMA_INVALID';
+  }
+  const firstPath = String(errors[0]?.path ?? '');
+  if (
+    firstPath === '$.evidenceTier' ||
+    firstPath.startsWith('$.evidenceTier.') ||
+    firstPath.startsWith('$.evidenceTier[') ||
+    firstPath === '/evidenceTier' ||
+    firstPath.startsWith('/evidenceTier/')
+  ) {
+    return 'KB_EVIDENCE_TIER_INVALID';
+  }
+  if (
+    firstPath === '$.provenance' ||
+    firstPath.startsWith('$.provenance.') ||
+    firstPath.startsWith('$.provenance[') ||
+    firstPath === '/provenance' ||
+    firstPath.startsWith('/provenance/')
+  ) {
+    return 'KB_PROVENANCE_SCHEMA_INVALID';
+  }
+  return 'KB_HEADER_SCHEMA_INVALID';
+}
+
 function assertPackPrefix(id, packId) {
   if (packId === undefined) return;
   if (typeof packId !== 'string' || packId.length === 0) {
@@ -93,7 +119,7 @@ export function parseLine1Header(markdownInput, options = {}) {
     assertValidSchema('header', parsed);
   } catch (err) {
     throw new HeaderValidationError(err.message, {
-      code: 'KB_HEADER_SCHEMA_INVALID',
+      code: classifyHeaderSchemaErrorCode(err.errors),
       errors: err.errors,
       cause: err,
     });
@@ -113,7 +139,7 @@ export function serializeLine1Header(header, bodyMd = '', options = {}) {
     assertValidSchema('header', header);
   } catch (err) {
     throw new HeaderValidationError(err.message, {
-      code: 'KB_HEADER_SCHEMA_INVALID',
+      code: classifyHeaderSchemaErrorCode(err.errors),
       errors: err.errors,
       cause: err,
     });

@@ -775,6 +775,8 @@ export function createRestApiRouter(opts = {}) {
       ...(cleanMeta.status !== undefined ? { status: cleanMeta.status } : {}),
       ...(cleanMeta.version !== undefined ? { version: cleanMeta.version } : {}),
       ...(cleanMeta.aliases !== undefined ? { aliases: cleanMeta.aliases } : {}),
+      ...(row.meta?.evidenceTier !== undefined ? { evidenceTier: row.meta.evidenceTier } : {}),
+      ...(row.meta?.provenance !== undefined ? { provenance: row.meta.provenance } : {}),
     };
     assertValidSchema('header', headerCandidate);
     const doc = serializeLine1Header(headerCandidate, row.bodyMd ?? '', { packId });
@@ -817,6 +819,31 @@ export function createRestApiRouter(opts = {}) {
     const entryId = rawMeta.id;
     validateEntryId(packId, entryId);
 
+    const head = await storage.getRepoHead(packId);
+    if (!head) {
+      throw new RestApiError(`Pack '${packId}' not found`, {
+        code: 'KB_PACK_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+
+    let existingMeta = null;
+    if (rawMeta.evidenceTier === undefined || rawMeta.provenance === undefined) {
+      const existingForInherit = await storage.readEntryShard(packId, head.activeSha, {
+        entryId,
+        includeBody: false,
+        includeTombstoned: true,
+      });
+      if (existingForInherit[0] && !existingForInherit[0].tombstoned) {
+        existingMeta = existingForInherit[0].meta ?? null;
+      }
+    }
+
+    const evidenceTier =
+      rawMeta.evidenceTier !== undefined ? rawMeta.evidenceTier : existingMeta?.evidenceTier;
+    const provenance =
+      rawMeta.provenance !== undefined ? rawMeta.provenance : existingMeta?.provenance;
+
     const headerCandidate = {
       id: entryId,
       title: rawMeta.title,
@@ -827,6 +854,8 @@ export function createRestApiRouter(opts = {}) {
       ...(rawMeta.status !== undefined ? { status: rawMeta.status } : {}),
       ...(rawMeta.version !== undefined ? { version: rawMeta.version } : {}),
       ...(rawMeta.aliases !== undefined ? { aliases: rawMeta.aliases } : {}),
+      ...(evidenceTier !== undefined ? { evidenceTier } : {}),
+      ...(provenance !== undefined ? { provenance } : {}),
     };
     assertValidSchema('header', headerCandidate);
 
@@ -839,7 +868,7 @@ export function createRestApiRouter(opts = {}) {
           ? assertSafeRelativePosixPath(body.path, 'path')
           : `${slug}.md`;
 
-    const savedMeta = normalizeEntryMeta(
+    const normalizedMeta = normalizeEntryMeta(
       {
         ...headerCandidate,
         path: entryPath,
@@ -848,6 +877,15 @@ export function createRestApiRouter(opts = {}) {
       },
       packId
     );
+    const savedMeta = {
+      ...normalizedMeta,
+      ...(headerCandidate.evidenceTier !== undefined
+        ? { evidenceTier: headerCandidate.evidenceTier }
+        : {}),
+      ...(headerCandidate.provenance !== undefined
+        ? { provenance: headerCandidate.provenance }
+        : {}),
+    };
     const scalarIndexEntry = {
       id: savedMeta.id,
       path: savedMeta.path,
@@ -860,14 +898,6 @@ export function createRestApiRouter(opts = {}) {
       ...(savedMeta.version !== undefined ? { version: savedMeta.version } : {}),
     };
     assertValidSchema('indexEntry', scalarIndexEntry);
-
-    const head = await storage.getRepoHead(packId);
-    if (!head) {
-      throw new RestApiError(`Pack '${packId}' not found`, {
-        code: 'KB_PACK_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
 
     const expectedSha256 = body.expectedSha256;
     const ifAbsent = body.ifAbsent === true;

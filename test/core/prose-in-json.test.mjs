@@ -161,3 +161,61 @@ test('PA-047: --dogfood / KB_DOCS_PACK scans only the explicit docs pack and nev
     assert.ok(root.length > 0);
   });
 });
+
+test('PA-063: prose lint scans index/provenance.jsonl and rejects prose sentences in provenance fields', () => {
+  withTempPack((pack) => {
+    const provPath = path.join(pack, 'index', 'provenance.jsonl');
+    const cleanRow = {
+      id: 'clean-pack/guide',
+      evidenceTier: 'verified-code',
+      observedAt: '2026-12-30T10:00:00Z',
+      versionScope: 'v1.2.3',
+      sourceTrust: 'first-party',
+      sourceRef: 'entries/guide.md',
+      sha256: 'a'.repeat(64),
+    };
+    fs.writeFileSync(provPath, `${JSON.stringify(cleanRow)}\n`, 'utf8');
+    const okRes = lintPack(pack);
+    assert.equal(okRes.ok, true, JSON.stringify(okRes.findings));
+
+    const dirtyRow = {
+      ...cleanRow,
+      versionScope: ['Verified manually', 'during release review', 'yesterday afternoon.'].join(' '),
+    };
+    fs.writeFileSync(provPath, `${JSON.stringify(dirtyRow)}\n`, 'utf8');
+    const dirtyRes = lintPack(pack);
+    assert.equal(dirtyRes.ok, false);
+    assert.equal(
+      dirtyRes.findings.some((f) => f.file === 'index/provenance.jsonl' && f.rule === 'prose-value'),
+      true,
+      JSON.stringify(dirtyRes.findings)
+    );
+  });
+
+  withTempPack((pack) => {
+    const mdPath = path.join(pack, 'entries', 'guide.md');
+    const header = {
+      id: 'clean-pack/guide',
+      title: 'Clean Guide',
+      category: 'guide',
+      tags: ['clean'],
+      phrases: ['clean guide'],
+      updatedAt: '2026-12-30T10:00:00Z',
+      evidenceTier: 'verified-live',
+      provenance: {
+        sourceRef: ['Observed this behavior', 'directly in production', 'last Tuesday.'].join(' '),
+        observedAt: '2026-12-30T10:00:00Z',
+        versionScope: 'v1.0.0',
+        sourceTrust: 'first-party',
+      },
+    };
+    fs.writeFileSync(mdPath, `<!-- kb: ${JSON.stringify(header)} -->\n# Clean Guide\n`, 'utf8');
+    const res = lintPack(pack);
+    assert.equal(res.ok, false);
+    assert.equal(
+      res.findings.some((f) => f.file === 'entries/guide.md' && f.rule === 'prose-value'),
+      true,
+      JSON.stringify(res.findings)
+    );
+  });
+});

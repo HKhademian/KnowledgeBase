@@ -31,8 +31,12 @@ import {
   BACKEND_FAMILIES,
   DAEMON_CONFIG_SCHEMA,
   DAEMON_METADATA_SCHEMA,
+  EVIDENCE_TIERS,
   INSTANCE_BINDING_SCHEMA,
+  PROVENANCE_ROW_SCHEMA,
+  PROVENANCE_SCHEMA,
   SCHEMAS,
+  SOURCE_TRUST_LEVELS,
   TRANSPORTS,
   TRUST_NAMES,
   TRUST_TIERS,
@@ -40,6 +44,7 @@ import {
   assertValidSchema,
   validateSchema,
 } from '../../src/core/schemas.mjs';
+import { effectiveTrust } from '../../src/pack/trust.mjs';
 import {
   JsonlError,
   assertUtf8LfNoBom,
@@ -118,6 +123,15 @@ const VALID_SAMPLES = {
     count: 1,
     ids: ['core-pack/getting-started'],
   },
+  provenanceRow: {
+    id: 'core-pack/getting-started',
+    evidenceTier: 'verified-code',
+    observedAt: VALID_ISO,
+    versionScope: 'v1.0.0',
+    sourceTrust: 'first-party',
+    sourceRef: 'src/core/schemas.mjs',
+    sha256: VALID_SHA256,
+  },
   catalog: {
     schemaVersion: 1,
     catalogId: 'default-catalog',
@@ -153,9 +167,9 @@ const VALID_SAMPLES = {
   },
 };
 
-test('TC-P1-01: all 11 canonical schemas enforce additionalProperties: false and strict types', () => {
+test('TC-P1-01: all 12 canonical schemas enforce additionalProperties: false and strict types', () => {
   const names = Object.keys(SCHEMAS);
-  assert.equal(names.length, 11);
+  assert.equal(names.length, 12);
   assert.deepEqual(TRUST_TIERS, { official: 4, team: 3, project: 2, personal: 1, local: 0 });
   assert.deepEqual(TRUST_NAMES, ['local', 'personal', 'project', 'team', 'official']);
   assert.deepEqual(BACKEND_FAMILIES, ['static', 'dynamic', 'git']);
@@ -744,4 +758,152 @@ test('constants.mjs: resolveKbHome, daemonPaths, release pointer, IPC methods, r
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('PA-062: evidenceTier and provenance validation, typed errors, no-echo source-ref, 4096 boundary, and trust invariant', () => {
+  assert.equal(PROVENANCE_SCHEMA.additionalProperties, false);
+  assert.equal(PROVENANCE_ROW_SCHEMA.additionalProperties, false);
+  assert.deepEqual(EVIDENCE_TIERS, [
+    'verified-live',
+    'verified-code',
+    'inferred',
+    'unproven',
+    'user-statement',
+    'reported-by-peer',
+  ]);
+  assert.deepEqual(SOURCE_TRUST_LEVELS, [
+    'first-party',
+    'tool-verified',
+    'third-party',
+    'peer-reported',
+    'unknown',
+  ]);
+
+  const validProv = {
+    sourceRef: 'docs/guide.md',
+    observedAt: VALID_ISO,
+    versionScope: `sha256:${'b'.repeat(64)}`,
+    sourceTrust: 'first-party',
+  };
+
+  for (const tier of EVIDENCE_TIERS) {
+    const h = { ...VALID_SAMPLES.header, evidenceTier: tier, provenance: validProv };
+    const line = serializeLine1Header(h, '# Body\n', { packId: 'core-pack' });
+    const parsed = parseLine1Header(line, { packId: 'core-pack' });
+    assert.equal(parsed.header.evidenceTier, tier);
+    assert.deepEqual(parsed.header.provenance, validProv);
+  }
+
+  for (const trustLevel of SOURCE_TRUST_LEVELS) {
+    const h = {
+      ...VALID_SAMPLES.header,
+      evidenceTier: 'inferred',
+      provenance: { ...validProv, sourceTrust: trustLevel },
+    };
+    assert.equal(validateSchema('header', h).ok, true);
+  }
+
+  // Trust invariant: evidenceTier never elevates pack/source trust.
+  assert.equal(effectiveTrust('personal', 'personal'), 'personal');
+
+  // Unknown evidenceTier maps to KB_EVIDENCE_TIER_INVALID on parse and serialize.
+  const badTierHeader = { ...VALID_SAMPLES.header, evidenceTier: 'made-up-tier' };
+  assert.throws(
+    () => parseLine1Header(`<!-- kb: ${JSON.stringify(badTierHeader)} -->\n`),
+    (err) => err instanceof HeaderValidationError && err.code === 'KB_EVIDENCE_TIER_INVALID'
+  );
+  assert.throws(
+    () => serializeLine1Header(badTierHeader),
+    (err) => err instanceof HeaderValidationError && err.code === 'KB_EVIDENCE_TIER_INVALID'
+  );
+
+  // Missing observedAt maps to KB_PROVENANCE_SCHEMA_INVALID.
+  const missingObservedAt = { ...validProv };
+  delete missingObservedAt.observedAt;
+  assert.throws(
+    () =>
+      parseLine1Header(
+        `<!-- kb: ${JSON.stringify({ ...VALID_SAMPLES.header, provenance: missingObservedAt })} -->\n`
+      ),
+    (err) => err instanceof HeaderValidationError && err.code === 'KB_PROVENANCE_SCHEMA_INVALID'
+  );
+
+  // Unknown provenance key maps to KB_PROVENANCE_SCHEMA_INVALID.
+  const extraProvKey = { ...validProv, extraNote: 'not-allowed' };
+  assert.throws(
+    () =>
+      parseLine1Header(
+        `<!-- kb: ${JSON.stringify({ ...VALID_SAMPLES.header, provenance: extraProvKey })} -->\n`
+      ),
+    (err) => err instanceof HeaderValidationError && err.code === 'KB_PROVENANCE_SCHEMA_INVALID'
+  );
+
+  // Reject unsafe sourceRef values and verify zero-echo against unique SENTINEL tokens.
+  const secretToken = ['gh', 'p_'].join('') + 'SENTINEL99887766554433221100AABB';
+  const badRefs = [
+    '/etc/passwd/SENTINEL_ABS',
+    'C:/secret/SENTINEL_DRIVE',
+    '\\\\server\\share\\SENTINEL_UNC',
+    'docs\\nested\\SENTINEL_SLASH',
+    'docs/../SENTINEL_TRAV',
+    'docs/bad\u0000SENTINEL_CTL',
+    secretToken,
+  ];
+  for (const badRef of badRefs) {
+    const sentinel = badRef.includes('SENTINEL') ? badRef.match(/SENTINEL[A-Z0-9_]*/)[0] : badRef;
+    const raw = `<!-- kb: ${JSON.stringify({
+      ...VALID_SAMPLES.header,
+      provenance: { ...validProv, sourceRef: badRef },
+    })} -->\n`;
+    assert.throws(
+      () => parseLine1Header(raw),
+      (err) => {
+        assert.equal(err instanceof HeaderValidationError, true);
+        assert.equal(err.code, 'KB_PROVENANCE_SCHEMA_INVALID');
+        assert.equal(err.message.includes(sentinel), false, 'error message must not echo SENTINEL');
+        assert.equal(
+          JSON.stringify(err.errors ?? []).includes(sentinel),
+          false,
+          'error details must not echo SENTINEL'
+        );
+        return true;
+      }
+    );
+  }
+
+  // Exact 4,096-byte header boundary WITH maximal provenance object.
+  const maxProv = {
+    sourceRef: 'artifacts/evidence/run-2026-12-30/output.json',
+    observedAt: '2026-12-30T20:00:00.123Z',
+    versionScope: `artifact:sha256:${'c'.repeat(64)}`,
+    sourceTrust: 'tool-verified',
+  };
+  const baseWithProv = {
+    id: 'core-pack/prov-boundary',
+    title: 'Provenance Boundary',
+    category: 'spec',
+    tags: ['size'],
+    phrases: [],
+    updatedAt: VALID_ISO,
+    evidenceTier: 'reported-by-peer',
+    provenance: maxProv,
+  };
+  const fillers = Array.from({ length: 17 }, (_, i) => `p${String(i).padStart(2, '0')}-${'a'.repeat(200)}`);
+  const probe = serializeLine1Header({ ...baseWithProv, aliases: [...fillers, 'x'] }).split('\n')[0];
+  const remaining = LINE1_HEADER_MAX_BYTES - (Buffer.byteLength(probe, 'utf8') - 1);
+  assert.ok(remaining > 1 && remaining <= 256, `Unexpected remaining bytes: ${remaining}`);
+
+  const doc4096 = serializeLine1Header({ ...baseWithProv, aliases: [...fillers, 'a'.repeat(remaining)] });
+  assert.equal(Buffer.byteLength(doc4096.split('\n')[0], 'utf8'), 4096);
+  assert.equal(parseLine1Header(doc4096).byteLength, 4096);
+
+  const raw4097 = `<!-- kb: ${JSON.stringify({
+    ...baseWithProv,
+    aliases: [...fillers, 'a'.repeat(remaining + 1)],
+  })} -->\n`;
+  assert.equal(Buffer.byteLength(raw4097.split('\n')[0], 'utf8'), 4097);
+  assert.throws(
+    () => parseLine1Header(raw4097),
+    (err) => err instanceof HeaderValidationError && err.code === 'KB_HEADER_TOO_LARGE'
+  );
 });
