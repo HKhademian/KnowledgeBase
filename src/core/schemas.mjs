@@ -56,6 +56,12 @@ export const TRANSPORTS = Object.freeze([
 
 export const SOURCE_MODES = Object.freeze(['ro', 'rw']);
 
+export const BOOTSTRAP_OPERATIONS = Object.freeze([
+  'register_source',
+  'enable_pack',
+  'write_harness_mcp_config',
+]);
+
 export const BACKEND_TRANSPORT_MAP = Object.freeze(
   Object.assign(Object.create(null), {
     static: Object.freeze(['static-http', 'static-fs']),
@@ -436,6 +442,98 @@ export const INSTANCE_BINDING_SCHEMA = Object.freeze({
   }),
 });
 
+const BOOTSTRAP_REGISTER_SOURCE_OP_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['op', 'id', 'backend', 'transport', 'uri', 'trust', 'mode'],
+  properties: Object.freeze({
+    op: Object.freeze({ type: 'string', const: 'register_source' }),
+    id: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    backend: Object.freeze({ type: 'string', enum: BACKEND_FAMILIES }),
+    transport: Object.freeze({ type: 'string', enum: TRANSPORTS }),
+    uri: Object.freeze({ type: 'string', minLength: 1, maxLength: 2048 }),
+    trust: Object.freeze({ type: 'string', enum: TRUST_NAMES }),
+    mode: Object.freeze({ type: 'string', enum: SOURCE_MODES }),
+    enabled: Object.freeze({ type: 'boolean' }),
+    pinnedRef: NULLABLE_REF_SCHEMA,
+    authRef: NULLABLE_REF_SCHEMA,
+    tags: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    }),
+    packId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    label: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    originAllowlist: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1, maxLength: 2048 }),
+    }),
+    timeoutMs: Object.freeze({ type: 'integer', minimum: 100, maximum: 300_000 }),
+  }),
+});
+
+const BOOTSTRAP_ENABLE_PACK_OP_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['op', 'packId'],
+  properties: Object.freeze({
+    op: Object.freeze({ type: 'string', const: 'enable_pack' }),
+    packId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    sourceId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    targetDir: Object.freeze({ type: 'string', minLength: 1, maxLength: 4096 }),
+    materializeInstructions: Object.freeze({ type: 'boolean' }),
+  }),
+});
+
+const BOOTSTRAP_WRITE_MCP_OP_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['op', 'format', 'configPath'],
+  properties: Object.freeze({
+    op: Object.freeze({ type: 'string', const: 'write_harness_mcp_config' }),
+    format: Object.freeze({
+      type: 'string',
+      enum: Object.freeze(['vscode', 'json-mcpServers', 'toml']),
+    }),
+    configPath: Object.freeze({ type: 'string', minLength: 1, maxLength: 4096 }),
+    serverName: Object.freeze({ type: 'string', minLength: 1, maxLength: 128 }),
+    instance: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 32,
+      pattern: INSTANCE_SLUG_PATTERN,
+    }),
+    authRef: NULLABLE_REF_SCHEMA,
+  }),
+});
+
+export const BOOTSTRAP_MANIFEST_SCHEMA = Object.freeze({
+  $id: 'kb://schemas/bootstrapManifest',
+  type: 'object',
+  additionalProperties: false,
+  required: ['schemaVersion', 'title', 'operations'],
+  properties: Object.freeze({
+    schemaVersion: Object.freeze({ type: 'integer', const: 1 }),
+    manifestId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    title: Object.freeze({ type: 'string', minLength: 1, maxLength: TITLE_MAX_LENGTH }),
+    trust: Object.freeze({ type: 'string', enum: TRUST_NAMES }),
+    updatedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+    docsPackId: Object.freeze({ type: 'string', minLength: 1, maxLength: 128, pattern: PACK_ID_PATTERN }),
+    signature: Object.freeze({ type: 'string', minLength: 1, maxLength: 512 }),
+    operations: Object.freeze({
+      type: 'array',
+      minItems: 1,
+      maxItems: 64,
+      items: Object.freeze({
+        oneOf: Object.freeze([
+          BOOTSTRAP_REGISTER_SOURCE_OP_SCHEMA,
+          BOOTSTRAP_ENABLE_PACK_OP_SCHEMA,
+          BOOTSTRAP_WRITE_MCP_OP_SCHEMA,
+        ]),
+      }),
+    }),
+  }),
+});
+
 export const SCHEMAS = Object.freeze({
   pack: PACK_SCHEMA,
   header: HEADER_SCHEMA,
@@ -749,6 +847,9 @@ function resolveSchema(schemaNameOrObj) {
     }
     if (schemaNameOrObj === 'instanceBinding') {
       return { name: 'instanceBinding', schema: INSTANCE_BINDING_SCHEMA };
+    }
+    if (schemaNameOrObj === 'bootstrapManifest') {
+      return { name: 'bootstrapManifest', schema: BOOTSTRAP_MANIFEST_SCHEMA };
     }
     return { name: schemaNameOrObj, schema: null };
   }

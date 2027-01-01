@@ -1,6 +1,12 @@
 import { DOCTOR_CHECKS } from './checks.mjs';
+import { runFixes } from './fix.mjs';
 
 export async function runDoctor(opts = {}) {
+  let fixes = null;
+  if (opts.fix === true) {
+    fixes = await runFixes(opts);
+  }
+
   const checks = [];
 
   for (const entry of DOCTOR_CHECKS) {
@@ -45,6 +51,7 @@ export async function runDoctor(opts = {}) {
       total: checks.length,
     },
     checks,
+    ...(fixes !== null ? { fixes } : {}),
   };
 }
 

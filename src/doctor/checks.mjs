@@ -36,7 +36,11 @@ import {
   MCP_HOST_FORMATS,
   verifyMcpConfigParity,
 } from '../bootstrap/mcp-writers.mjs';
-import { verifyInstructionParity } from '../bootstrap/templates.mjs';
+import {
+  DEFAULT_DOCS_PACK_FIXTURE,
+  PACK_INSTRUCTION_IDS,
+  verifyInstructionParity,
+} from '../bootstrap/templates.mjs';
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const WIN32_PIPE_RE = /^\\\\\.\\pipe\\kb-daemon-[A-Za-z0-9._-]+-[0-9a-f]{12}$/;
@@ -457,27 +461,65 @@ export async function checkDoc01NodeRuntime(opts = {}) {
   );
 }
 
-// DOC-02: Zero-symlink & per-file SHA-256 parity
+function resolveDoctorDocsPackDir(opts = {}) {
+  if (typeof opts.docsPackDir === 'string' && opts.docsPackDir.trim().length > 0) {
+    return path.resolve(opts.docsPackDir);
+  }
+  if (typeof opts.packDir === 'string' && opts.packDir.trim().length > 0) {
+    return path.resolve(opts.packDir);
+  }
+  if (typeof opts.templates?.packDir === 'string' && opts.templates.packDir.trim().length > 0) {
+    return path.resolve(opts.templates.packDir);
+  }
+  try {
+    const sources = readSources(opts);
+    const docsSource = sources.find(
+      (s) =>
+        s.enabled !== false &&
+        s.transport === 'static-fs' &&
+        (s.packId === 'kb-docs' || s.id === 'kb-docs')
+    );
+    if (docsSource && typeof docsSource.uri === 'string' && docsSource.uri.length > 0) {
+      return path.resolve(docsSource.uri);
+    }
+  } catch {
+    // Registry errors are reported by DOC-07.
+  }
+  const envPack = opts.env?.KB_DOCS_PACK;
+  if (typeof envPack === 'string' && envPack.trim().length > 0) {
+    return path.resolve(envPack);
+  }
+  return DEFAULT_DOCS_PACK_FIXTURE;
+}
+
+// DOC-02: Zero-symlink & per-file SHA-256 parity against the mounted docs pack
 export async function checkDoc02InstructionParity(opts = {}) {
   const id = 'DOC-02';
-  const name = 'Zero-symlink & instruction template SHA-256 parity';
+  const name = 'Zero-symlink & instruction pack SHA-256 parity';
   const targetDir = opts.instructionDir ?? opts.repoRoot ?? resolveKbHome(opts);
+  const docsPackDir = resolveDoctorDocsPackDir(opts);
 
   let parity;
   try {
-    parity = verifyInstructionParity(targetDir, opts.templates ?? {});
+    parity = verifyInstructionParity(targetDir, {
+      ...(opts.templates ?? {}),
+      packDir: docsPackDir,
+    });
   } catch (err) {
     return makeCheckResult(
       id,
       name,
       'fail',
-      `Instruction parity verification error: ${err.message}`,
-      'Run `kb bootstrap --templates` to materialize regular LF-only instruction files'
+      `Instruction packParity verification error: ${err.message}`,
+      'Mount a valid kb-docs pack with PACK_INSTRUCTION_IDS entries and run `kb bootstrap`'
     );
   }
 
-  if (!parity.ok) {
+  if (!parity.ok || !parity.packParity) {
     const reasons = [];
+    if (Array.isArray(parity.missingEntryIds) && parity.missingEntryIds.length > 0) {
+      reasons.push(`missing pack entries: ${parity.missingEntryIds.join(', ')}`);
+    }
     if (parity.symlinks.length > 0) {
       reasons.push(`symlinks: ${parity.symlinks.join(', ')}`);
     }
@@ -494,8 +536,8 @@ export async function checkDoc02InstructionParity(opts = {}) {
       id,
       name,
       'fail',
-      `Instruction file parity failed (${reasons.join('; ') || parity.reason})`,
-      'Remove any symlinks and re-materialize AGENTS.md, CLAUDE.md, GEMINI.md, LOCKS.md, and SKILL.md via bootstrap templates'
+      `Instruction file packParity failed (${reasons.join('; ') || parity.reason})`,
+      `Ensure docs pack supplies ${[...new Set(Object.values(PACK_INSTRUCTION_IDS))].join(', ')} and re-materialize via kb bootstrap`
     );
   }
 
@@ -503,7 +545,7 @@ export async function checkDoc02InstructionParity(opts = {}) {
     id,
     name,
     'pass',
-    'Zero symlinks; AGENTS.md/CLAUDE.md/GEMINI.md share identical SHA-256 and LOCKS.md/SKILL.md match canonical templates'
+    'Zero symlinks; AGENTS.md/CLAUDE.md/GEMINI.md/LOCKS.md/SKILL.md match mounted docs pack SHA-256 (packParity ok)'
   );
 }
 

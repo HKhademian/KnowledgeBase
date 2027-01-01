@@ -12,8 +12,14 @@ import {
 } from '../core/constants.mjs';
 import { assertUtf8LfNoBom } from '../core/jsonl.mjs';
 import { verifyCaBundleFile } from '../bootstrap/ca-trust.mjs';
+import { applyBootstrapManifest } from '../bootstrap/apply-manifest.mjs';
+import { readBootstrapManifestFromDir } from '../bootstrap/manifest.mjs';
 import { MCP_HOST_FORMATS, writeMcpConfig } from '../bootstrap/mcp-writers.mjs';
-import { materializeInstructionFiles } from '../bootstrap/templates.mjs';
+import {
+  DEFAULT_DOCS_PACK_FIXTURE,
+  materializeFromPack,
+  materializeInstructionFiles,
+} from '../bootstrap/templates.mjs';
 import {
   readBindings,
   readDaemonConfig,
@@ -32,6 +38,7 @@ import {
 } from '../daemon/registry.mjs';
 import { createStaticDriver } from '../drivers/static-driver.mjs';
 import { runDoctor, formatDoctorReport } from '../doctor/runner.mjs';
+import { runFixes } from '../doctor/fix.mjs';
 import { createCatalogPoller } from '../updater/catalog-poller.mjs';
 import { PINNED_RELEASE_PUBKEYS, applySignedUpdate } from '../updater/ed25519-updater.mjs';
 import { readReleasePointer } from '../updater/release-pointer.mjs';
@@ -124,9 +131,10 @@ Commands:
              [--branch <b>] [--dry-run | --dry-run-token <token>]
   sync [--source <id>]
   stats --cost [--json]
-  bootstrap [mcp] [--dir <dir>] [--host <format>] [--config <path>] [--ca <path>]
+  bootstrap [mcp] [--pointer <pack-or-url>] [--dir <dir>] [--docs-pack <dir>]
+             [--host <format>] [--config <path>] [--ca <path>]
              [--instance <name>] [--server-name <id>]
-  doctor [--dir <dir>] [--instance <name> | --all]
+  doctor [--dir <dir>] [--fix] [--instance <name> | --all]
   update status | update --check [--source <id>]
   update --apply --manifest <path> --signature <path> --bundle <path>
   instance bind <name> [--dir <path>] [--idle-timeout <dur>]
@@ -1117,21 +1125,110 @@ function ensureKbHomeDir(kbHome) {
   }
 }
 
+async function fetchPointerManifest(pointer) {
+  if (/^https?:\/\//i.test(pointer)) {
+    const manifestUrl = pointer.endsWith('/bootstrap.jsonl')
+      ? pointer
+      : `${pointer.replace(/\/+$/, '')}/bootstrap.jsonl`;
+    const res = await fetch(manifestUrl, {
+      method: 'GET',
+      redirect: 'error',
+      headers: { accept: 'application/x-ndjson, text/plain, application/json' },
+    });
+    if (!res.ok) {
+      const err = new Error(`Failed to fetch bootstrap.jsonl from ${manifestUrl} (HTTP ${res.status})`);
+      err.code = 'KB_BOOTSTRAP_FETCH_FAILED';
+      throw err;
+    }
+    return {
+      raw: Buffer.from(await res.arrayBuffer()),
+      packDir: null,
+      pointerType: 'http',
+    };
+  }
+  const packDir = path.resolve(pointer);
+  return {
+    raw: readBootstrapManifestFromDir(packDir),
+    packDir,
+    pointerType: 'local',
+  };
+}
+
 async function cmdBootstrap(ctx, argv) {
   const effectiveArgv = argv[0] === 'mcp' ? argv.slice(1) : argv;
   const args = parseSubArgs(
     ctx,
-    { string: ['dir', 'host', 'config', 'ca', 'server-name'] },
+    { string: ['dir', 'host', 'config', 'ca', 'server-name', 'pointer', 'docs-pack'] },
     effectiveArgv
   );
+
+  if (args.pointer !== undefined) {
+    const fetched = await fetchPointerManifest(args.pointer);
+    const workspaceDir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
+    const docsPackDir =
+      args['docs-pack'] !== undefined
+        ? path.resolve(args['docs-pack'])
+        : fetched.packDir && fs.existsSync(path.join(fetched.packDir, 'index', 'entries.jsonl'))
+          ? fetched.packDir
+          : DEFAULT_DOCS_PACK_FIXTURE;
+    const allowedPackDirs = [
+      ...(fetched.packDir ? [fetched.packDir] : []),
+      docsPackDir,
+      workspaceDir,
+    ];
+    const applied = await applyBootstrapManifest(fetched.raw, {
+      home: ctx.kbHome,
+      env: ctx.env,
+      instance: ctx.instance,
+      workspaceDir,
+      docsPackDir,
+      allowedPackDirs,
+    });
+    const gitattributes = materializeGitattributes(workspaceDir);
+    const materialized = materializeFromPack(docsPackDir, workspaceDir);
+    const doctorReport = await runDoctor({
+      home: ctx.kbHome,
+      env: ctx.env,
+      tmpRoot: ctx.tmpRoot,
+      cwd: process.cwd(),
+      repoRoot: workspaceDir,
+      instructionDir: workspaceDir,
+      docsPackDir,
+      pinnedPubKeys: PINNED_RELEASE_PUBKEYS,
+      instance: ctx.instance,
+      fix: true,
+    });
+    const compactPayload = {
+      ok: applied.ok && doctorReport.ok,
+      pointer: args.pointer,
+      signed: applied.signed,
+      claimedTrust: applied.claimedTrust,
+      appliedOpsCount: applied.appliedOps.length,
+      dir: materialized.targetDir,
+      sharedSha256: materialized.sharedSha256,
+      gitattributes: gitattributes.status,
+      doctor: doctorReport.summary,
+    };
+    if (ctx.json) {
+      emitJsonWithEnvelope(ctx, compactPayload, { truncated: false, truncatedBy: null });
+    } else if (!ctx.quiet) {
+      ctx.print(`Bootstrapped from pointer ${args.pointer} (ops=${applied.appliedOps.length}, signed=${applied.signed})`);
+      ctx.print(`Doctor: ${doctorReport.ok ? 'OK' : 'FAILED'} (${doctorReport.summary.pass}/${doctorReport.summary.total})`);
+    }
+    return compactPayload.ok ? 0 : ERROR_EXIT;
+  }
+
   const targetDir = args.dir !== undefined ? path.resolve(args.dir) : process.cwd();
   ensureKbHomeDir(ctx.kbHome);
   const gitattributes = materializeGitattributes(targetDir);
-  const materialized = materializeInstructionFiles(targetDir);
+  const docsPackDir =
+    args['docs-pack'] !== undefined ? path.resolve(args['docs-pack']) : DEFAULT_DOCS_PACK_FIXTURE;
+  const materialized = materializeFromPack(docsPackDir, targetDir);
   const result = {
     ok: true,
     kbHome: ctx.kbHome,
     dir: materialized.targetDir,
+    packDir: materialized.packDir,
     sharedSha256: materialized.sharedSha256,
     files: Object.fromEntries(
       Object.entries(materialized.files).map(([name, info]) => [name, { sha256: info.sha256, bytes: info.bytes }])
@@ -1182,7 +1279,7 @@ async function cmdBootstrap(ctx, argv) {
 }
 
 async function cmdDoctor(ctx, argv) {
-  const args = parseSubArgs(ctx, { string: ['dir', 'ca'], boolean: ['all'] }, argv);
+  const args = parseSubArgs(ctx, { string: ['dir', 'ca', 'docs-pack'], boolean: ['all', 'fix'] }, argv);
   if (args.all === true && ctx.instanceExplicit === true) {
     throw new UsageError('--instance and --all are mutually exclusive');
   }
@@ -1194,12 +1291,30 @@ async function cmdDoctor(ctx, argv) {
     cwd: process.cwd(),
     repoRoot: dir,
     instructionDir: dir,
+    ...(args['docs-pack'] !== undefined ? { docsPackDir: path.resolve(args['docs-pack']) } : {}),
     pinnedPubKeys: PINNED_RELEASE_PUBKEYS,
     caFile: args.ca,
     ...(args.all === true ? { all: true } : { instance: ctx.instance }),
   };
+  let fixResult = null;
+  if (args.fix === true) {
+    fixResult = await runFixes(opts);
+  }
   const report = await runDoctor(opts);
-  ctx.stdout.write(formatDoctorReport(report, { json: ctx.json }));
+  if (fixResult !== null) {
+    report.fixes = {
+      ok: fixResult.ok,
+      fixedCount: fixResult.fixed.length,
+      reportedCount: fixResult.reported.length,
+      fixed: fixResult.fixed,
+      reported: fixResult.reported,
+    };
+  }
+  if (ctx.json && fixResult !== null) {
+    emitJsonWithEnvelope(ctx, report, { truncated: false, truncatedBy: null });
+  } else {
+    ctx.stdout.write(formatDoctorReport(report, { json: ctx.json }));
+  }
   return report.ok ? 0 : ERROR_EXIT;
 }
 

@@ -630,6 +630,25 @@ function validateManifestFields(manifest) {
   return { expiresAtMs };
 }
 
+export function verifyDetachedEd25519(payloadBuf, signatureBase64, opts = {}) {
+  const trustedKeys = resolveTrustedEd25519PublicKeys(opts);
+  const sigBuf = decodeDetachedEd25519Signature(signatureBase64);
+  const data = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(payloadBuf, 'utf8');
+
+  let matchedKeyIndex = -1;
+  for (let i = 0; i < trustedKeys.length; i += 1) {
+    const verified = crypto.verify(null, data, trustedKeys[i], sigBuf);
+    if (verified && matchedKeyIndex === -1) {
+      matchedKeyIndex = i;
+    }
+  }
+
+  return {
+    ok: matchedKeyIndex !== -1,
+    matchedKeyIndex,
+  };
+}
+
 export function verifyReleaseManifest(manifest, signatureBase64, opts = {}) {
   const trustedKeys = resolveTrustedEd25519PublicKeys(opts);
   const payloadBuf = canonicalManifestPayload(manifest);
