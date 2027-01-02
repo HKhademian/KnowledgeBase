@@ -52,7 +52,7 @@ Report security vulnerabilities privately as described in [SECURITY.md](SECURITY
 
 ## License and Terms
 
-Copyright (c) 2026 Hossain Khademian. All rights reserved.
+Copyright Hossain Khademian. All rights reserved.
 
 KnowledgeBase is **All Rights Reserved** proprietary software. No license, right, or permission is granted to use, run, copy, modify, or redistribute this project or its materials without a separate prior written agreement signed by the Maintainer.
 
