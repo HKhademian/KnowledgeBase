@@ -2,11 +2,11 @@
 
 These instructions explain how coding agents should set up and query **KnowledgeBase (`kb`)**, a Node.js tool for storing, indexing, and serving Markdown knowledge packs.
 
-- Site: https://hkhademian.github.io/knowledgebase/
-- Directory for agents: https://hkhademian.github.io/knowledgebase/llms.txt
-- Version manifest: https://hkhademian.github.io/knowledgebase/version.json
-- Public documentation pack: https://hkhademian.github.io/knowledgebase/kb
-- Repository: https://github.com/HKhademian/knowledgebase
+- Site: https://hkhademian.github.io/coord-kb/
+- Directory for agents: https://hkhademian.github.io/coord-kb/llms.txt
+- Version manifest: https://hkhademian.github.io/coord-kb/version.json
+- Public documentation pack: https://hkhademian.github.io/coord-kb/kb
+- Repository: https://github.com/HKhademian/coord-kb
 
 ## Prerequisites and Rules
 
@@ -18,7 +18,7 @@ These instructions explain how coding agents should set up and query **Knowledge
 
 ## Step 1: Check Existing Version (If Already Installed)
 
-If `kb` or a local checkout already exists, check the installed version and compare it with `https://hkhademian.github.io/knowledgebase/version.json`:
+If `kb` or a local checkout already exists, check the installed version and compare it with `https://hkhademian.github.io/coord-kb/version.json`:
 
 ```sh
 kb --version
@@ -49,7 +49,7 @@ Adding or updating a remote source (`static-http`, `rest-api`, or `git-remote`) 
 kb source add kb-docs \
   --backend static \
   --transport static-http \
-  --uri https://hkhademian.github.io/knowledgebase/kb \
+  --uri https://hkhademian.github.io/coord-kb/kb \
   --trust official \
   --mode ro \
   --dry-run
@@ -58,7 +58,7 @@ kb source add kb-docs \
 kb source add kb-docs \
   --backend static \
   --transport static-http \
-  --uri https://hkhademian.github.io/knowledgebase/kb \
+  --uri https://hkhademian.github.io/coord-kb/kb \
   --trust official \
   --mode ro \
   --dry-run-token <token>

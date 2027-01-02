@@ -40,10 +40,10 @@ npm test
 
 ## Website and Documentation Pack
 
-- **Home page**: https://hkhademian.github.io/knowledgebase/ (`site/index.html`)
-- **Documentation browser**: https://hkhademian.github.io/knowledgebase/explore.html (`site/explore.html`)
-- **Agent setup guide**: [SKILL.md](https://hkhademian.github.io/knowledgebase/SKILL.md)
-- **Directory for agents**: [llms.txt](https://hkhademian.github.io/knowledgebase/llms.txt)
+- **Home page**: https://hkhademian.github.io/coord-kb/ (`site/index.html`)
+- **Documentation browser**: https://hkhademian.github.io/coord-kb/explore.html (`site/explore.html`)
+- **Agent setup guide**: [SKILL.md](https://hkhademian.github.io/coord-kb/SKILL.md)
+- **Directory for agents**: [llms.txt](https://hkhademian.github.io/coord-kb/llms.txt)
 - **Static documentation pack**: [`./site/kb/README.md`](site/kb/README.md)
 
 ## Security

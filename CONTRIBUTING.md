@@ -10,4 +10,4 @@ If the Maintainer enables an issue tracker, you may report defects or observatio
 
 Do not submit code, patches, or other changes unless the Maintainer has first authorized the work in writing. Accepted contributions require a signed [Contributor License Agreement](CONTRIBUTOR_LICENSE_AGREEMENT.md) before they can be merged. It grants the Maintainer exclusive rights of use in the contribution, including commercial use and relicensing, while statutory authorship rights remain with the contributor as provided by applicable law.
 
-Security-sensitive reports should be reported privately via GitHub Private Vulnerability Reporting (https://github.com/HKhademian/knowledgebase/security/advisories/new) rather than posted publicly.
+Security-sensitive reports should be reported privately via GitHub Private Vulnerability Reporting (https://github.com/HKhademian/coord-kb/security/advisories/new) rather than posted publicly.

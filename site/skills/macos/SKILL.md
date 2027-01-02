@@ -7,8 +7,8 @@ Return to [SKILL.md](../../SKILL.md) after installing to add `kb-docs`, configur
 Clone into a shared tools directory outside unrelated project repositories (or ask the user where to put it):
 
 ```sh
-git clone https://github.com/HKhademian/knowledgebase.git ~/.local/share/knowledgebase
-cd ~/.local/share/knowledgebase
+git clone https://github.com/HKhademian/coord-kb.git ~/.local/share/coord-kb
+cd ~/.local/share/coord-kb
 ```
 
 ## 2. Check Node.js and Install `kb`
@@ -16,8 +16,8 @@ cd ~/.local/share/knowledgebase
 Requires Node.js `>= 20`. Verify the CLI runs:
 
 ```sh
-node ~/.local/share/knowledgebase/bin/kb.mjs --version
-node ~/.local/share/knowledgebase/bin/kb.mjs --help
+node ~/.local/share/coord-kb/bin/kb.mjs --version
+node ~/.local/share/coord-kb/bin/kb.mjs --help
 ```
 
 - **Global command (recommended when npm's global prefix is writable)**:
@@ -30,10 +30,10 @@ kb --version
 - **Direct shebang (no symlink in npm's global bin)**:
 
 ```sh
-~/.local/share/knowledgebase/bin/kb.mjs --version
+~/.local/share/coord-kb/bin/kb.mjs --version
 ```
 
-- **Fallback**: if `npm link` fails with permission errors or the script lacks execute permission, keep invoking `node ~/.local/share/knowledgebase/bin/kb.mjs` directly and pass that command in your MCP host config.
+- **Fallback**: if `npm link` fails with permission errors or the script lacks execute permission, keep invoking `node ~/.local/share/coord-kb/bin/kb.mjs` directly and pass that command in your MCP host config.
 
 ## 3. Secrets and Keychain
 

@@ -8,14 +8,14 @@ Clone into a shared tools directory outside unrelated project repositories (or a
 
 PowerShell:
 ```powershell
-git clone https://github.com/HKhademian/knowledgebase.git "$env:USERPROFILE\.local\share\knowledgebase"
-Set-Location "$env:USERPROFILE\.local\share\knowledgebase"
+git clone https://github.com/HKhademian/coord-kb.git "$env:USERPROFILE\.local\share\coord-kb"
+Set-Location "$env:USERPROFILE\.local\share\coord-kb"
 ```
 
 CMD:
 ```bat
-git clone https://github.com/HKhademian/knowledgebase.git "%USERPROFILE%\.local\share\knowledgebase"
-cd /d "%USERPROFILE%\.local\share\knowledgebase"
+git clone https://github.com/HKhademian/coord-kb.git "%USERPROFILE%\.local\share\coord-kb"
+cd /d "%USERPROFILE%\.local\share\coord-kb"
 ```
 
 ## 2. Check Node.js and Run `kb` (No Symlinks)
@@ -24,14 +24,14 @@ Requires Node.js `>= 20`. Do **not** create symlinks on Windows and skip `npm li
 
 PowerShell:
 ```powershell
-node "$env:USERPROFILE\.local\share\knowledgebase\bin\kb.mjs" --version
-node "$env:USERPROFILE\.local\share\knowledgebase\bin\kb.mjs" --help
+node "$env:USERPROFILE\.local\share\coord-kb\bin\kb.mjs" --version
+node "$env:USERPROFILE\.local\share\coord-kb\bin\kb.mjs" --help
 ```
 
 CMD:
 ```bat
-node "%USERPROFILE%\.local\share\knowledgebase\bin\kb.mjs" --version
-node "%USERPROFILE%\.local\share\knowledgebase\bin\kb.mjs" --help
+node "%USERPROFILE%\.local\share\coord-kb\bin\kb.mjs" --version
+node "%USERPROFILE%\.local\share\coord-kb\bin\kb.mjs" --help
 ```
 
 Pass the full `node` command path when configuring your MCP host.

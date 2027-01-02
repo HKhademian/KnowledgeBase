@@ -14,7 +14,7 @@ Do not open a public GitHub issue for security vulnerabilities.
 
 Instead, send a private report through **GitHub Private Vulnerability Reporting**:
 
-- **Report URL**: <https://github.com/HKhademian/knowledgebase/security/advisories/new>
+- **Report URL**: <https://github.com/HKhademian/coord-kb/security/advisories/new>
 
 Please include:
 

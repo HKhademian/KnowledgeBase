@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const KB = './kb';
-  const FALLBACK_URI = 'https://hkhademian.github.io/knowledgebase/kb';
+  const FALLBACK_URI = 'https://hkhademian.github.io/coord-kb/kb';
   const S = { pack: null, entries: [], tags: new Map(), allTags: [], tag: null, q: '', id: null, cache: new Map() };
   const $ = (id) => document.getElementById(id);
   const parseJsonl = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l));

@@ -4,9 +4,9 @@
   "private": true,
   "description": "Domain-agnostic local-first, zero-trust KnowledgeBase (KB) microkernel",
   "author": "Hossain Khademian <HKhademian@users.noreply.github.com>",
-  "repository": "https://github.com/HKhademian/knowledgebase",
-  "homepage": "https://hkhademian.github.io/knowledgebase/",
-  "bugs": "https://github.com/HKhademian/knowledgebase/issues",
+  "repository": "https://github.com/HKhademian/coord-kb",
+  "homepage": "https://hkhademian.github.io/coord-kb/",
+  "bugs": "https://github.com/HKhademian/coord-kb/issues",
   "license": "LicenseRef-Proprietary",
   "type": "module",
   "engines": {

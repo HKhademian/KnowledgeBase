@@ -8,8 +8,8 @@ KnowledgeBase requires Node.js `>= 20` and has no runtime npm dependencies.
 Clone the repository under a written agreement (see `LICENSE`) and run `bin/kb.mjs` directly:
 
 ```sh
-git clone https://github.com/HKhademian/knowledgebase.git
-cd knowledgebase
+git clone https://github.com/HKhademian/coord-kb.git
+cd coord-kb
 node bin/kb.mjs --version
 node bin/kb.mjs --help
 ```
@@ -25,7 +25,7 @@ This website serves its documentation as a KnowledgeBase pack at `./kb/`. Adding
 kb source add kb-docs \
   --backend static \
   --transport static-http \
-  --uri https://hkhademian.github.io/knowledgebase/kb \
+  --uri https://hkhademian.github.io/coord-kb/kb \
   --trust official \
   --mode ro \
   --dry-run
@@ -34,7 +34,7 @@ kb source add kb-docs \
 kb source add kb-docs \
   --backend static \
   --transport static-http \
-  --uri https://hkhademian.github.io/knowledgebase/kb \
+  --uri https://hkhademian.github.io/coord-kb/kb \
   --trust official \
   --mode ro \
   --dry-run-token <token>

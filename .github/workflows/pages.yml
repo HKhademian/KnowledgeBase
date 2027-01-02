@@ -55,7 +55,7 @@ jobs:
             const versionJson = { version, commit, shortCommit, ref };
             fs.writeFileSync(path.join("_site", "version.json"), JSON.stringify(versionJson, null, 2) + "\n", "utf8");
             const placeholder = "<span class=\"footer-version\">v" + version + "</span>";
-            const replacement = "<a class=\"footer-version\" href=\"https://github.com/HKhademian/knowledgebase/commit/" + commit + "\" target=\"_blank\" rel=\"noopener noreferrer\">v" + version + " (" + shortCommit + ")</a>";
+            const replacement = "<a class=\"footer-version\" href=\"https://github.com/HKhademian/coord-kb/commit/" + commit + "\" target=\"_blank\" rel=\"noopener noreferrer\">v" + version + " (" + shortCommit + ")</a>";
             for (const file of ["index.html", "explore.html"]) {
               const target = path.join("_site", file);
               const html = fs.readFileSync(target, "utf8");

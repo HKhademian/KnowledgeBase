@@ -4,34 +4,34 @@
 
 ## Entrypoints for Agents
 
-- Home page: https://hkhademian.github.io/knowledgebase/
-- Docs browser: https://hkhademian.github.io/knowledgebase/explore.html
-- Setup guide (router): https://hkhademian.github.io/knowledgebase/SKILL.md
-- Version manifest: https://hkhademian.github.io/knowledgebase/version.json
-- Pack manifest: https://hkhademian.github.io/knowledgebase/kb/pack.json
-- Entries index: https://hkhademian.github.io/knowledgebase/kb/index/entries.jsonl
-- Tags index: https://hkhademian.github.io/knowledgebase/kb/index/tags.jsonl
-- Links index: https://hkhademian.github.io/knowledgebase/kb/index/links.jsonl
+- Home page: https://hkhademian.github.io/coord-kb/
+- Docs browser: https://hkhademian.github.io/coord-kb/explore.html
+- Setup guide (router): https://hkhademian.github.io/coord-kb/SKILL.md
+- Version manifest: https://hkhademian.github.io/coord-kb/version.json
+- Pack manifest: https://hkhademian.github.io/coord-kb/kb/pack.json
+- Entries index: https://hkhademian.github.io/coord-kb/kb/index/entries.jsonl
+- Tags index: https://hkhademian.github.io/coord-kb/kb/index/tags.jsonl
+- Links index: https://hkhademian.github.io/coord-kb/kb/index/links.jsonl
 
 ## OS Setup Guides
 
-- [macOS Setup Guide](https://hkhademian.github.io/knowledgebase/skills/macos/SKILL.md): Keychain unlock, Unix socket limit, clone and `npm link` or direct shebang.
-- [Linux Setup Guide](https://hkhademian.github.io/knowledgebase/skills/linux/SKILL.md): `libsecret` vs headless scrypt unlock, Unix socket limit, clone and `npm link` or direct shebang.
-- [Windows Setup Guide](https://hkhademian.github.io/knowledgebase/skills/windows/SKILL.md): Credential Manager/GCM, named pipe, no symlinks, invoke via `node`.
-- [WSL Setup Guide](https://hkhademian.github.io/knowledgebase/skills/wsl/SKILL.md): Credential Manager interop vs OIDC fallback, Unix socket limit, clone and `npm link` or direct shebang.
+- [macOS Setup Guide](https://hkhademian.github.io/coord-kb/skills/macos/SKILL.md): Keychain unlock, Unix socket limit, clone and `npm link` or direct shebang.
+- [Linux Setup Guide](https://hkhademian.github.io/coord-kb/skills/linux/SKILL.md): `libsecret` vs headless scrypt unlock, Unix socket limit, clone and `npm link` or direct shebang.
+- [Windows Setup Guide](https://hkhademian.github.io/coord-kb/skills/windows/SKILL.md): Credential Manager/GCM, named pipe, no symlinks, invoke via `node`.
+- [WSL Setup Guide](https://hkhademian.github.io/coord-kb/skills/wsl/SKILL.md): Credential Manager interop vs OIDC fallback, Unix socket limit, clone and `npm link` or direct shebang.
 
 ## Documentation Pack Entries (9)
 
-- [KnowledgeBase Overview](https://hkhademian.github.io/knowledgebase/kb/README.md): Overview of what KnowledgeBase does and how it is organized (`kb-docs/overview`).
-- [Quickstart](https://hkhademian.github.io/knowledgebase/kb/quickstart.md): Steps to check the CLI, add the public pack, and configure an MCP host (`kb-docs/quickstart`).
-- [Agent Setup Skill](https://hkhademian.github.io/knowledgebase/kb/skill.md): Setup steps and read-only query workflow for coding agents (`kb-docs/skill`).
-- [CLI Reference](https://hkhademian.github.io/knowledgebase/kb/cli-reference.md): Global options and available CLI commands (`kb-docs/cli-reference`).
-- [MCP Server Guide](https://hkhademian.github.io/knowledgebase/kb/mcp-guide.md): Default 5-tool read-only profile, optional 14-tool write profile, and `_meta` response accounting (`kb-docs/mcp-guide`).
-- [Pack Format](https://hkhademian.github.io/knowledgebase/kb/pack-format.md): Directory layout, line-1 JSON headers, sidecars, and generated JSONL indexes (`kb-docs/pack-format`).
-- [kb:// URI Grammar](https://hkhademian.github.io/knowledgebase/kb/kb-uri.md): Syntax and validation rules for links between entries, packs, and sections (`kb-docs/kb-uri`).
-- [ROM Cartridge Contract](https://hkhademian.github.io/knowledgebase/kb/rom-contract.md): How domain-specific tools ship as separate `rom.json` packages and MCP servers (`kb-docs/rom-contract`).
-- [Security Model](https://hkhademian.github.io/knowledgebase/kb/security-model.md): Local IPC limits, network and Git guards, confirmation tokens, and signed updates (`kb-docs/security-model`).
+- [KnowledgeBase Overview](https://hkhademian.github.io/coord-kb/kb/README.md): Overview of what KnowledgeBase does and how it is organized (`kb-docs/overview`).
+- [Quickstart](https://hkhademian.github.io/coord-kb/kb/quickstart.md): Steps to check the CLI, add the public pack, and configure an MCP host (`kb-docs/quickstart`).
+- [Agent Setup Skill](https://hkhademian.github.io/coord-kb/kb/skill.md): Setup steps and read-only query workflow for coding agents (`kb-docs/skill`).
+- [CLI Reference](https://hkhademian.github.io/coord-kb/kb/cli-reference.md): Global options and available CLI commands (`kb-docs/cli-reference`).
+- [MCP Server Guide](https://hkhademian.github.io/coord-kb/kb/mcp-guide.md): Default 5-tool read-only profile, optional 14-tool write profile, and `_meta` response accounting (`kb-docs/mcp-guide`).
+- [Pack Format](https://hkhademian.github.io/coord-kb/kb/pack-format.md): Directory layout, line-1 JSON headers, sidecars, and generated JSONL indexes (`kb-docs/pack-format`).
+- [kb:// URI Grammar](https://hkhademian.github.io/coord-kb/kb/kb-uri.md): Syntax and validation rules for links between entries, packs, and sections (`kb-docs/kb-uri`).
+- [ROM Cartridge Contract](https://hkhademian.github.io/coord-kb/kb/rom-contract.md): How domain-specific tools ship as separate `rom.json` packages and MCP servers (`kb-docs/rom-contract`).
+- [Security Model](https://hkhademian.github.io/coord-kb/kb/security-model.md): Local IPC limits, network and Git guards, confirmation tokens, and signed updates (`kb-docs/security-model`).
 
 ## License
 
-KnowledgeBase is proprietary, All Rights Reserved software. See https://github.com/HKhademian/knowledgebase/blob/dev/LICENSE and https://github.com/HKhademian/knowledgebase/blob/dev/TERMS_OF_USE.md for the terms.
+KnowledgeBase is proprietary, All Rights Reserved software. See https://github.com/HKhademian/coord-kb/blob/dev/LICENSE and https://github.com/HKhademian/coord-kb/blob/dev/TERMS_OF_USE.md for the terms.
